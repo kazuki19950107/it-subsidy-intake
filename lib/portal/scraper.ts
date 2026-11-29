@@ -599,6 +599,7 @@ export async function scrapePortalCases(
         if (Object.keys(details).length >= maxDetails || Date.now() - detailStarted > (options.detailBudgetMs ?? 30_000)) continue;
         if (options.detailDeadlineMs != null && Date.now() - scrapeStarted > options.detailDeadlineMs) continue;
         if (!priority && otherRead >= (options.otherDetailsMax ?? maxDetails)) continue;
+        openedDetailSinceNav = true;
         try {
           const d = await readDetailFromList(page, row.application_no);
           if (d) {
@@ -625,9 +626,25 @@ export async function scrapePortalCases(
     const yearsSearched: string[] = [];
     let rowsSeen = 0;
     let prevSignature = '';
+    // 詳細を開いて「戻る」で戻ると、検索条件の画面がふだんと違う状態になり、次の年度を選べないことがある。
+    // そのため、詳細を開いた年度のあとは、メニューから検索画面を開き直す（ログインはし直さない）
+    let openedDetailSinceNav = false;
     for (const year of years) {
       try {
-        const hit = await runSearch(page, year, prevSignature);
+        if (openedDetailSinceNav) {
+          await navigateToList(page);
+          openedDetailSinceNav = false;
+        }
+        let hit: boolean;
+        try {
+          hit = await runSearch(page, year, prevSignature);
+        } catch (e) {
+          if (!(e instanceof PortalError)) throw e;
+          // 年度を選べない・検索ボタンが無いときは、検索画面を開き直して一度だけやり直す
+          await navigateToList(page);
+          openedDetailSinceNav = false;
+          hit = await runSearch(page, year, prevSignature);
+        }
         yearsSearched.push(year);
         if (!hit) continue;
         prevSignature = await resultSignature(page);
