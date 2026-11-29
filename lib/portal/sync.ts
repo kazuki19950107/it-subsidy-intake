@@ -175,7 +175,7 @@ export async function syncVendorPortal(
     );
     const previous = new Map<string, string | null>(Array.from(prevByNo.values()).map((r) => [r.application_no, r.status]));
 
-    // 案件に紐付いている申請番号。これらは詳細（交付申請 確認）も読む
+    // 案件に紐付いている申請番号。詳細（交付申請 確認）はこれらを先に読む
     const { data: linkedRows } = await supabase
       .from('applications')
       .select('portal_application_no')
@@ -183,20 +183,26 @@ export async function syncVendorPortal(
     const linkedNos = new Set(((linkedRows ?? []) as Array<{ portal_application_no: string }>).map((r) => r.portal_application_no));
 
     const { rows, details, warnings, detailNotes, yearsSearched, server } = await scrapePortalCases(vendor.portal_login_id, password, {
-      // 紐付いた案件のうち、詳細がまだ無い・状態が変わった・30日以上たったものだけ、1回 10件まで
+      // 詳細がまだ無い・状態が変わったものを読む（紐付いた案件は30日たったものも読み直す）。
+      // 紐付いていない案件も、入っているツールを知るために読む。紐付いた案件を先にし、
+      // それ以外は1回20件まで。少しずつ読んで、何回かの同期で全件そろう
       shouldReadDetail: (r) => {
-        if (!linkedNos.has(r.application_no)) return false;
         const prev = prevByNo.get(r.application_no);
         const d = detailFromRaw(prev?.raw);
         if (!d) return true;
         // 会社名・住所を読むようにする前に読んだ詳細は、もう一度読む
         if (!('basic_text' in d)) return true;
         if ((prev?.status ?? '') !== (r.status ?? '')) return true;
+        if (!linkedNos.has(r.application_no)) return false;
         return Date.now() - new Date(d.fetched_at).getTime() > 30 * 86400_000;
       },
-      maxDetails: 10,
-      // 3社続けても cron の上限（300秒）に収まるよう、1社あたり40秒まで
-      detailBudgetMs: 40_000,
+      isPriorityDetail: (r) => linkedNos.has(r.application_no),
+      maxDetails: 30,
+      otherDetailsMax: 20,
+      // 1回の呼び出しで同期するのは1社だけ。詳細は90秒まで、ブラウザ起動から160秒を過ぎたら読まない
+      // （一覧を最後まで読んで保存する時間を残し、230秒の打ち切りで全部を失わないように）
+      detailBudgetMs: 90_000,
+      detailDeadlineMs: 160_000,
     });
     const now = new Date().toISOString();
     const portalChanges = diffPortalRows(previous, rows);

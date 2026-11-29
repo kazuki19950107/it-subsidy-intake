@@ -478,6 +478,12 @@ export type ScrapeOptions = {
   detailBudgetMs?: number;
   /** 1 回で読む詳細の上限 */
   maxDetails?: number;
+  /** 先に読みたい行（当システムの案件と紐付いた行）。それ以外は otherDetailsMax 件までにして、枠を残す */
+  isPriorityDetail?: (row: PortalRow) => boolean;
+  /** 先に読みたい行以外で、1 回に読む詳細の上限 */
+  otherDetailsMax?: number;
+  /** ブラウザを起動してからこの時間を過ぎたら、詳細はもう読まない（一覧を最後まで読んで保存する時間を残す） */
+  detailDeadlineMs?: number;
   /** ブラウザを起動してから、これを過ぎたらブラウザを閉じてやめる（ミリ秒） */
   timeBudgetMs?: number;
 };
@@ -542,6 +548,7 @@ export async function scrapePortalCases(
     return p;
   };
   let browser = await openBrowser();
+  const scrapeStarted = Date.now();
   // 時間を過ぎたらブラウザを閉じる。動いている操作はすべてすぐ失敗して、下の catch に来る
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -578,21 +585,39 @@ export async function scrapePortalCases(
     const detailNotes: string[] = [];
     const maxDetails = options.maxDetails ?? 10;
     let detailTargets = 0;
+    let otherRead = 0;
+    const linkedRead = new Set<string>();
     let detailStarted: number | null = null;
     const readDetailsOnPage = async (pageCells: string[][], year: string, restore: () => Promise<void>) => {
       if (!options.shouldReadDetail) return;
       for (const c of pageCells) {
         const row = toPortalRow(c, year);
         if (!row || details[row.application_no] || !options.shouldReadDetail(row)) continue;
-        detailTargets++;
+        const priority = options.isPriorityDetail?.(row) ?? true;
+        if (priority) detailTargets++;
         if (detailStarted == null) detailStarted = Date.now();
         if (Object.keys(details).length >= maxDetails || Date.now() - detailStarted > (options.detailBudgetMs ?? 30_000)) continue;
+        if (options.detailDeadlineMs != null && Date.now() - scrapeStarted > options.detailDeadlineMs) continue;
+        if (!priority && otherRead >= (options.otherDetailsMax ?? maxDetails)) continue;
         try {
           const d = await readDetailFromList(page, row.application_no);
-          if (d) details[row.application_no] = d;
+          if (d) {
+            details[row.application_no] = d;
+            if (priority) linkedRead.add(row.application_no);
+            else otherRead++;
+          } else if (!priority) {
+            otherRead++;
+          }
         } catch (e) {
-          detailNotes.push(`詳細 ${row.application_no}: ${(e as Error).message.split('\n')[0].slice(0, 120)}`);
-          await debugShot(page, `detail-${row.application_no}-failed`);
+          const msg = (e as Error).message.split('\n')[0].slice(0, 120);
+          if (priority) {
+            detailNotes.push(`詳細 ${row.application_no}: ${msg}`);
+            await debugShot(page, `detail-${row.application_no}-failed`);
+          } else {
+            // 紐付いていない案件は、開けない状態（入力中など）のこともあるので知らせない。枠には数えて、時間を使いすぎない
+            otherRead++;
+            console.warn(`[portal] 詳細 ${row.application_no}: ${msg}`);
+          }
         }
         await restore().catch(() => {});
       }
@@ -632,7 +657,8 @@ export async function scrapePortalCases(
     }
 
     const rows = Array.from(map.values());
-    const read = Object.keys(details).length;
+    // 紐付いた案件が読み切れなかったときだけ知らせる（紐付いていない案件は少しずつ読むので、毎回は出さない）
+    const read = Object.keys(details).filter((no) => linkedRead.has(no)).length;
     if (detailTargets > read && detailNotes.length === 0) {
       detailNotes.push(`申請内容は ${read}/${detailTargets}件 読みました（残りは次回の同期で）`);
     }
