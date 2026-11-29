@@ -646,7 +646,7 @@ export async function scrapePortalCases(
       // 前の検索結果（別の年度や「該当なし」）が画面に残っていると、それを新しい結果と取り違えるので、
       // 今の結果と違うものが出るまで待つ
       const before = await resultSignature(page);
-      await runSearch(page, t.year, before);
+      const hit = await runSearch(page, t.year, before);
       if (!(await waitRow(page, no, t.pageNo > 1 ? 8_000 : 15_000)) && t.pageNo > 1) {
         await gotoResultPage(page, t.pageNo).catch(() => {});
         if (await waitRow(page, no, 8_000)) return;
@@ -658,7 +658,11 @@ export async function scrapePortalCases(
         await gotoResultPage(page, n).catch(() => {});
         if (await rowVisible(page, no)) return;
       }
-      throw new Error(`一覧にその申請が見つかりません（${t.year} ${t.pageNo}ページ目・表示中: ${await resultSignature(page)}）`);
+      // 何が画面に出ていたかを残す（次に直すときの手がかり）
+      const shown = ((await page.locator('body').innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').slice(0, 160);
+      throw new Error(
+        `一覧にその申請が見つかりません（${t.year} ${t.pageNo}ページ目・検索結果${hit ? 'あり' : 'なし'}・表示中: ${await resultSignature(page)}・${new URL(page.url()).pathname}・画面: ${shown}）`,
+      );
     };
     const detailStarted = Date.now();
     const otherFailed: string[] = [];
@@ -691,7 +695,7 @@ export async function scrapePortalCases(
         }
         if (!t.priority) otherRead++;
       } catch (e) {
-        const msg = (e as Error).message.split('\n')[0].slice(0, 120);
+        const msg = (e as Error).message.split('\n')[0].slice(0, 400);
         if (t.priority) {
           detailNotes.push(`詳細 ${no}: ${msg}`);
           await debugShot(page, `detail-${no}-failed`);
