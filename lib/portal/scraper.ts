@@ -388,11 +388,7 @@ async function collectAllRows(
         .catch(() => {});
     }
   };
-  if (onPage) {
-    const f1 = await firstRowNo(page);
-    await onPage(first, () => gotoPage(1, f1));
-  }
-
+  // ページ番号は、詳細を開く前に数える（詳細から「戻る」で戻った直後は、ページ番号のリンクがまだ出ていないことがある）
   const pageNumbers = await page.$$eval('a', (as) =>
     Array.from(
       new Set(
@@ -404,15 +400,18 @@ async function collectAllRows(
       ),
     ).sort((a, b) => a - b),
   );
+  if (onPage) {
+    const f1 = await firstRowNo(page);
+    await onPage(first, () => gotoPage(1, f1));
+  }
 
   for (const n of pageNumbers) {
     if (n <= 1) continue;
     const before = await firstRowNo(page);
-    await page
-      .locator('a', { hasText: new RegExp(`^${n}$`) })
-      .locator('visible=true')
-      .first()
-      .click();
+    const link = page.locator('a', { hasText: new RegExp(`^${n}$`) }).locator('visible=true').first();
+    // 詳細から戻った直後はリンクの描画が遅れることがあるので、出るまで待つ
+    await link.waitFor({ state: 'visible', timeout: 15_000 });
+    await link.click();
     // 先頭行の No. が変わるまで待つ
     await page
       .waitForFunction(
