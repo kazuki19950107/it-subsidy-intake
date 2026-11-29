@@ -12,6 +12,25 @@ import type { PortalCaseWithVendor } from '@/lib/portal/queries';
 import { formatJpDate } from '@/lib/utils/dateCheck';
 import { useTableSort, type SortColumns } from '@/lib/hooks/useTableSort';
 import { SortButton } from '@/components/ui/SortableHead';
+import { MultiSelect, type MultiSelectOption } from '@/components/ui/MultiSelect';
+
+/** ツールが分からない案件をえらぶための値 */
+const NO_TOOL = '__none__';
+
+/** 値ごとの件数つきの選択肢。並べ方は compare で決める */
+function optionsOf(values: (string | null)[][], compare?: (a: string, b: string) => number): MultiSelectOption[] {
+  const counts = new Map<string, number>();
+  for (const vs of values) for (const v of new Set(vs)) if (v) counts.set(v, (counts.get(v) ?? 0) + 1);
+  return Array.from(counts.entries())
+    .sort((a, b) => (compare ? compare(a[0], b[0]) : a[0].localeCompare(b[0], 'ja')))
+    .map(([v, n]) => ({ value: v, label: v, count: n }));
+}
+
+/** 「第3次」「3次」などの数字で並べる（数字が無いものは後ろ） */
+function roundNum(s: string): number {
+  const m = s.match(/(\d+)/);
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+}
 
 const COLUMNS: SortColumns<PortalCaseWithVendor> = {
   no: (c) => c.application_no,
@@ -45,6 +64,10 @@ function statusVariant(s: string | null): 'default' | 'muted' | 'success' | 'war
   return 'default';
 }
 
+function activeOf(sel: string[], opts: MultiSelectOption[]): string[] {
+  return Array.isArray(sel) ? sel.filter((v) => opts.some((o) => o.value === v)) : [];
+}
+
 export function PortalCasesClient({
   cases,
   vendors,
@@ -54,29 +77,55 @@ export function PortalCasesClient({
 }) {
   // 検索・絞り込みはこのブラウザに保存し、次に開いたときも同じ条件で表示する
   const [q, setQ] = useSavedState('portal.q', '');
-  const [status, setStatus] = useSavedState('portal.status', '');
-  const [vendorId, setVendorId] = useSavedState('portal.vendor', '');
-  const [year, setYear] = useSavedState('portal.year', '');
+  // 年度・募集回・ステータス・ツール・取得元は複数えらべる（何もえらばないと全部）
+  const [years, setYears] = useSavedState<string[]>('portal.years', []);
+  const [rounds, setRounds] = useSavedState<string[]>('portal.rounds', []);
+  const [statuses, setStatuses] = useSavedState<string[]>('portal.statuses', []);
+  const [tools, setTools] = useSavedState<string[]>('portal.tools', []);
+  const [vendorIds, setVendorIds] = useSavedState<string[]>('portal.vendors', []);
   const [linkedOnly, setLinkedOnly] = useSavedState('portal.linkedOnly', false);
 
-  const statuses = useMemo(
-    () => Array.from(new Set(cases.map((c) => c.status).filter(Boolean) as string[])).sort(),
+  const yearOptions = useMemo(() => optionsOf(cases.map((c) => [c.fiscal_year]), (a, b) => b.localeCompare(a)), [cases]);
+  const roundOptions = useMemo(
+    () => optionsOf(cases.map((c) => [c.round]), (a, b) => roundNum(a) - roundNum(b) || a.localeCompare(b, 'ja')),
     [cases],
   );
-  const years = useMemo(
+  const statusOptions = useMemo(() => optionsOf(cases.map((c) => [c.status])), [cases]);
+  const toolOptions = useMemo(() => {
+    const opts = optionsOf(cases.map((c) => c.tool_names));
+    const unknown = cases.filter((c) => c.tool_names.length === 0).length;
+    return unknown > 0 ? [...opts, { value: NO_TOOL, label: 'ツールが分からない', count: unknown }] : opts;
+  }, [cases]);
+  const vendorOptions = useMemo(
     () =>
-      Array.from(new Set(cases.map((c) => c.fiscal_year).filter(Boolean) as string[]))
-        .sort()
-        .reverse(),
-    [cases],
+      vendors.map((v) => ({
+        value: v.id,
+        label: v.name,
+        count: cases.filter((c) => c.source_vendor_ids.includes(v.id)).length,
+      })),
+    [cases, vendors],
   );
+  // 前に保存した条件のうち、今の一覧に無い値は無視する（何も当たらなくなるのを防ぐ）
+  const fYears = useMemo(() => activeOf(years, yearOptions), [years, yearOptions]);
+  const fRounds = useMemo(() => activeOf(rounds, roundOptions), [rounds, roundOptions]);
+  const fStatuses = useMemo(() => activeOf(statuses, statusOptions), [statuses, statusOptions]);
+  const fTools = useMemo(() => activeOf(tools, toolOptions), [tools, toolOptions]);
+  const fVendors = useMemo(() => activeOf(vendorIds, vendorOptions), [vendorIds, vendorOptions]);
+  const anyFilter =
+    !!q || linkedOnly || fYears.length + fRounds.length + fStatuses.length + fTools.length + fVendors.length > 0;
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return cases.filter((c) => {
-      if (status && c.status !== status) return false;
-      if (year && c.fiscal_year !== year) return false;
-      if (vendorId && !c.source_vendor_ids.includes(vendorId)) return false;
+      if (fYears.length > 0 && !fYears.includes(c.fiscal_year ?? '')) return false;
+      if (fRounds.length > 0 && !fRounds.includes(c.round ?? '')) return false;
+      if (fStatuses.length > 0 && !fStatuses.includes(c.status ?? '')) return false;
+      if (fVendors.length > 0 && !c.source_vendor_ids.some((id) => fVendors.includes(id))) return false;
+      if (fTools.length > 0) {
+        const hit =
+          c.tool_names.some((t) => fTools.includes(t)) || (c.tool_names.length === 0 && fTools.includes(NO_TOOL));
+        if (!hit) return false;
+      }
       if (linkedOnly && !c.application) return false;
       if (!needle) return true;
       return [
@@ -88,13 +137,14 @@ export function PortalCasesClient({
         c.status,
         c.handler_name,
         c.fiscal_year,
+        ...c.tool_names,
         c.application?.company_name,
         c.application?.applicant_name,
       ]
         .filter(Boolean)
         .some((f) => String(f).toLowerCase().includes(needle));
     });
-  }, [cases, q, status, year, vendorId, linkedOnly]);
+  }, [cases, q, linkedOnly, fYears, fRounds, fStatuses, fTools, fVendors]);
   const { sorted, sort, toggle } = useTableSort('portal', filtered, COLUMNS, { firstDir: { updated: 'desc', year: 'desc' } });
   const [vendorsOpen, setVendorsOpen] = useSavedState('portal.vendorsOpen', false);
   // 失敗した・同期中・まだ同期していない会社は、たたんでいても出す（押す必要があるため）
@@ -170,7 +220,7 @@ export function PortalCasesClient({
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="申請番号・申請者名・都道府県・担当事業者・ステータスで検索"
+            placeholder="申請番号・申請者名・都道府県・担当事業者・ツール名で検索"
             className="pl-9 pr-9"
             aria-label="ポータル案件を検索"
           />
@@ -185,48 +235,18 @@ export function PortalCasesClient({
             </button>
           )}
         </div>
-        {years.length > 0 && (
-          <select
-            value={year}
-            onChange={(e) => setYear(e.target.value)}
-            className="h-11 rounded-md border border-rule bg-white px-3 text-base text-charcoal focus:outline-none focus:ring-2 focus:ring-teal sm:w-40"
-            aria-label="申請年度で絞り込み"
-          >
-            <option value="">年度: すべて</option>
-            {years.map((y) => (
-              <option key={y} value={y}>
-                {y}
-              </option>
-            ))}
-          </select>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {yearOptions.length > 0 && (
+          <MultiSelect label="年度" options={yearOptions} value={fYears} onChange={setYears} className="w-full sm:w-44" />
         )}
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          className="h-11 rounded-md border border-rule bg-white px-3 text-base text-charcoal focus:outline-none focus:ring-2 focus:ring-teal sm:w-52"
-          aria-label="ステータスで絞り込み"
-        >
-          <option value="">ステータス: すべて</option>
-          {statuses.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+        {roundOptions.length > 0 && (
+          <MultiSelect label="募集回" options={roundOptions} value={fRounds} onChange={setRounds} className="w-full sm:w-44" />
+        )}
+        <MultiSelect label="ステータス" options={statusOptions} value={fStatuses} onChange={setStatuses} className="w-full sm:w-56" />
+        <MultiSelect label="ツール" options={toolOptions} value={fTools} onChange={setTools} className="w-full sm:w-56" />
         {vendors.length > 1 && (
-          <select
-            value={vendorId}
-            onChange={(e) => setVendorId(e.target.value)}
-            className="h-11 rounded-md border border-rule bg-white px-3 text-base text-charcoal focus:outline-none focus:ring-2 focus:ring-teal sm:w-48"
-            aria-label="取得元ベンダーで絞り込み"
-          >
-            <option value="">取得元: すべて</option>
-            {vendors.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
+          <MultiSelect label="取得元" options={vendorOptions} value={fVendors} onChange={setVendorIds} className="w-full sm:w-52" />
         )}
         <label className="flex items-center gap-2 text-sm text-charcoal whitespace-nowrap">
           <input
@@ -238,9 +258,26 @@ export function PortalCasesClient({
           紐づき済みのみ
         </label>
       </div>
-      {(q || status || year || vendorId || linkedOnly) && (
-        <div className="text-xs text-mute">
-          全{cases.length}件中 <span className="font-semibold text-ink">{filtered.length}件</span> を表示
+      {anyFilter && (
+        <div className="text-xs text-mute flex items-center gap-2">
+          <span>
+            全{cases.length}件中 <span className="font-semibold text-ink">{filtered.length}件</span> を表示
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setQ('');
+              setYears([]);
+              setRounds([]);
+              setStatuses([]);
+              setTools([]);
+              setVendorIds([]);
+              setLinkedOnly(false);
+            }}
+            className="text-teal hover:underline"
+          >
+            条件を全部はずす
+          </button>
         </div>
       )}
 
@@ -275,6 +312,9 @@ export function PortalCasesClient({
                         <div className="font-medium">{c.applicant_name ?? '-'}</div>
                         {c.application_type && (
                           <div className="text-[11px] text-mute">{c.application_type}</div>
+                        )}
+                        {c.tool_names.length > 0 && (
+                          <div className="text-[11px] text-mute">ツール: {c.tool_names.join('・')}</div>
                         )}
                       </TableCell>
                       <TableCell className="text-sm">{c.prefecture ?? '-'}</TableCell>
@@ -328,6 +368,9 @@ export function PortalCasesClient({
                     {[c.fiscal_year, c.prefecture, c.round, c.handler_name].filter(Boolean).join('・')}
                     {c.status_updated_on && ` ・ ${formatJpDate(c.status_updated_on)}`}
                   </div>
+                  {c.tool_names.length > 0 && (
+                    <div className="text-xs text-mute">ツール: {c.tool_names.join('・')}</div>
+                  )}
                   {c.application ? (
                     <Link
                       href={`/admin/dashboard/${c.application.id}`}
