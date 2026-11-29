@@ -199,10 +199,10 @@ export async function syncVendorPortal(
       isPriorityDetail: (r) => linkedNos.has(r.application_no),
       maxDetails: 30,
       otherDetailsMax: 20,
-      // 1回の呼び出しで同期するのは1社だけ。詳細は90秒まで、ブラウザ起動から160秒を過ぎたら読まない
-      // （一覧を最後まで読んで保存する時間を残し、230秒の打ち切りで全部を失わないように）
+      // 1回の呼び出しで同期するのは1社だけ。詳細は一覧を全部読んだあとに読む。
+      // 詳細は90秒まで、ブラウザ起動から190秒を過ぎたら読まない（230秒で打ち切る前にやめる）
       detailBudgetMs: 90_000,
-      detailDeadlineMs: 160_000,
+      detailDeadlineMs: 190_000,
     });
     const now = new Date().toISOString();
     const portalChanges = diffPortalRows(previous, rows);

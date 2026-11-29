@@ -365,30 +365,14 @@ async function runSearch(page: Page, fiscalYear: string, prevSignature: string):
 /** ページ番号リンク（1,2,3...）を辿って全行を集める。ページ送りは画面内切替で通信なし。 */
 async function collectAllRows(
   page: Page,
-  onPage?: (rows: string[][], restore: () => Promise<void>) => Promise<void>,
+  onPage?: (rows: string[][], pageNo: number) => void,
 ): Promise<string[][]> {
   const all: string[][] = [];
   const first = await readRows(page);
   if (first.length === 0) return all;
   all.push(...first);
-  // 詳細を読みに行って戻ったあと、同じページを表示し直す
-  const gotoPage = async (n: number, expectedFirst: string) => {
-    if ((await firstRowNo(page)) === expectedFirst) return;
-    if (n > 1) {
-      await page.locator('a', { hasText: new RegExp(`^${n}$`) }).locator('visible=true').first().click();
-      await page
-        .waitForFunction(
-          (exp) => {
-            const td = document.querySelector('table tbody tr td');
-            return !!td && (td as HTMLElement).innerText.trim() === exp;
-          },
-          expectedFirst,
-          { timeout: 15_000 },
-        )
-        .catch(() => {});
-    }
-  };
-  // ページ番号は、詳細を開く前に数える（詳細から「戻る」で戻った直後は、ページ番号のリンクがまだ出ていないことがある）
+  onPage?.(first, 1);
+
   const pageNumbers = await page.$$eval('a', (as) =>
     Array.from(
       new Set(
@@ -400,37 +384,42 @@ async function collectAllRows(
       ),
     ).sort((a, b) => a - b),
   );
-  if (onPage) {
-    const f1 = await firstRowNo(page);
-    await onPage(first, () => gotoPage(1, f1));
-  }
 
   for (const n of pageNumbers) {
     if (n <= 1) continue;
-    const before = await firstRowNo(page);
-    const link = page.locator('a', { hasText: new RegExp(`^${n}$`) }).locator('visible=true').first();
-    // 詳細から戻った直後はリンクの描画が遅れることがあるので、出るまで待つ
-    await link.waitFor({ state: 'visible', timeout: 15_000 });
-    await link.click();
-    // 先頭行の No. が変わるまで待つ
-    await page
-      .waitForFunction(
-        (prev) => {
-          const td = document.querySelector('table tbody tr td');
-          return td && (td as HTMLElement).innerText.trim() !== prev;
-        },
-        before,
-        { timeout: 15_000 },
-      )
-      .catch(() => {});
+    await gotoResultPage(page, n);
     const rowsN = await readRows(page);
     all.push(...rowsN);
-    if (onPage) {
-      const fN = await firstRowNo(page);
-      await onPage(rowsN, () => gotoPage(n, fN));
-    }
+    onPage?.(rowsN, n);
   }
   return all;
+}
+
+/** 検索結果の n ページ目を開く（先頭行が変わるまで待つ） */
+async function gotoResultPage(page: Page, n: number): Promise<void> {
+  const before = await firstRowNo(page);
+  const link = page.locator('a', { hasText: new RegExp(`^${n}$`) }).locator('visible=true').first();
+  await link.waitFor({ state: 'visible', timeout: 15_000 });
+  await link.click();
+  await page
+    .waitForFunction(
+      (prev) => {
+        const td = document.querySelector('table tbody tr td');
+        return td && (td as HTMLElement).innerText.trim() !== prev;
+      },
+      before,
+      { timeout: 15_000 },
+    )
+    .catch(() => {});
+}
+
+/** その行が一覧に見えているか */
+async function rowVisible(page: Page, applicationNo: string): Promise<boolean> {
+  return page
+    .locator('table tbody tr', { hasText: applicationNo })
+    .first()
+    .isVisible()
+    .catch(() => false);
 }
 
 function toPortalRow(cells: string[], fiscalYear: string): PortalRow | null {
@@ -586,68 +575,29 @@ export async function scrapePortalCases(
     let detailTargets = 0;
     let otherRead = 0;
     const linkedRead = new Set<string>();
-    let detailStarted: number | null = null;
-    const readDetailsOnPage = async (pageCells: string[][], year: string, restore: () => Promise<void>) => {
-      if (!options.shouldReadDetail) return;
-      for (const c of pageCells) {
-        const row = toPortalRow(c, year);
-        if (!row || details[row.application_no] || !options.shouldReadDetail(row)) continue;
-        const priority = options.isPriorityDetail?.(row) ?? true;
-        if (priority) detailTargets++;
-        if (detailStarted == null) detailStarted = Date.now();
-        if (Object.keys(details).length >= maxDetails || Date.now() - detailStarted > (options.detailBudgetMs ?? 30_000)) continue;
-        if (options.detailDeadlineMs != null && Date.now() - scrapeStarted > options.detailDeadlineMs) continue;
-        if (!priority && otherRead >= (options.otherDetailsMax ?? maxDetails)) continue;
-        openedDetailSinceNav = true;
-        try {
-          const d = await readDetailFromList(page, row.application_no);
-          if (d) {
-            details[row.application_no] = d;
-            if (priority) linkedRead.add(row.application_no);
-            else otherRead++;
-          } else if (!priority) {
-            otherRead++;
-          }
-        } catch (e) {
-          const msg = (e as Error).message.split('\n')[0].slice(0, 120);
-          if (priority) {
-            detailNotes.push(`詳細 ${row.application_no}: ${msg}`);
-            await debugShot(page, `detail-${row.application_no}-failed`);
-          } else {
-            // 紐付いていない案件は、開けない状態（入力中など）のこともあるので知らせない。枠には数えて、時間を使いすぎない
-            otherRead++;
-            console.warn(`[portal] 詳細 ${row.application_no}: ${msg}`);
-          }
-        }
-        await restore().catch(() => {});
-      }
-    };
+    // 詳細は、一覧を全年度・全ページ読み終えてから読む。
+    // 詳細を開いて「戻る」で戻ると、ページ番号のリンクや検索条件がふだんどおりに出ないことがあり、
+    // 一覧の途中で読むと 2 ページ目以降や次の年度を取りこぼすため（2026-11 に確認）
+    type DetailTarget = { row: PortalRow; year: string; pageNo: number; priority: boolean };
+    const targets: DetailTarget[] = [];
     const yearsSearched: string[] = [];
     let rowsSeen = 0;
     let prevSignature = '';
-    // 詳細を開いて「戻る」で戻ると、検索条件の画面がふだんと違う状態になり、次の年度を選べないことがある。
-    // そのため、詳細を開いた年度のあとは、メニューから検索画面を開き直す（ログインはし直さない）
-    let openedDetailSinceNav = false;
     for (const year of years) {
       try {
-        if (openedDetailSinceNav) {
-          await navigateToList(page);
-          openedDetailSinceNav = false;
-        }
-        let hit: boolean;
-        try {
-          hit = await runSearch(page, year, prevSignature);
-        } catch (e) {
-          if (!(e instanceof PortalError)) throw e;
-          // 年度を選べない・検索ボタンが無いときは、検索画面を開き直して一度だけやり直す
-          await navigateToList(page);
-          openedDetailSinceNav = false;
-          hit = await runSearch(page, year, prevSignature);
-        }
+        const hit = await runSearch(page, year, prevSignature);
         yearsSearched.push(year);
         if (!hit) continue;
         prevSignature = await resultSignature(page);
-        const cells = await collectAllRows(page, (pageCells, restore) => readDetailsOnPage(pageCells, year, restore));
+        const cells = await collectAllRows(page, (pageCells, pageNo) => {
+          if (!options.shouldReadDetail) return;
+          for (const c of pageCells) {
+            const row = toPortalRow(c, year);
+            if (!row || targets.some((t) => t.row.application_no === row.application_no)) continue;
+            if (!options.shouldReadDetail(row)) continue;
+            targets.push({ row, year, pageNo, priority: options.isPriorityDetail?.(row) ?? true });
+          }
+        });
         rowsSeen += cells.length;
         for (const c of cells) {
           const row = toPortalRow(c, year);
@@ -660,6 +610,54 @@ export async function scrapePortalCases(
         await debugShot(page, `search-${year}-failed`);
         // 画面状態を戻してから次の年度へ
         await clickIfVisible(page, '検索条件', 1_000).catch(() => false);
+      }
+    }
+
+    // 紐付いた案件を先に。同じ年度・同じページのものを続けて読む（検索のし直しを減らす）
+    targets.sort(
+      (a, b) =>
+        Number(b.priority) - Number(a.priority) ||
+        a.year.localeCompare(b.year) ||
+        a.pageNo - b.pageNo,
+    );
+    detailTargets = targets.filter((t) => t.priority).length;
+    // 対象の行が見えていなければ、検索画面を開き直してその年度を検索し、そのページを開く
+    const showRow = async (t: DetailTarget) => {
+      if (await rowVisible(page, t.row.application_no)) return;
+      await navigateToList(page);
+      await runSearch(page, t.year, '');
+      if (t.pageNo > 1) await gotoResultPage(page, t.pageNo);
+      if (!(await rowVisible(page, t.row.application_no))) {
+        throw new Error('一覧にその申請が見つかりません');
+      }
+    };
+    const detailStarted = Date.now();
+    for (const t of targets) {
+      // 時間切れでブラウザが閉じられても、一覧は読み終えているので、詳細だけやめて一覧は保存する
+      if (timedOut) break;
+      if (Object.keys(details).length >= maxDetails) break;
+      if (Date.now() - detailStarted > (options.detailBudgetMs ?? 30_000)) break;
+      if (options.detailDeadlineMs != null && Date.now() - scrapeStarted > options.detailDeadlineMs) break;
+      if (!t.priority && otherRead >= (options.otherDetailsMax ?? maxDetails)) continue;
+      const no = t.row.application_no;
+      try {
+        await showRow(t);
+        const d = await readDetailFromList(page, no);
+        if (d) {
+          details[no] = d;
+          if (t.priority) linkedRead.add(no);
+        }
+        if (!t.priority) otherRead++;
+      } catch (e) {
+        const msg = (e as Error).message.split('\n')[0].slice(0, 120);
+        if (t.priority) {
+          detailNotes.push(`詳細 ${no}: ${msg}`);
+          await debugShot(page, `detail-${no}-failed`);
+        } else {
+          // 紐付いていない案件は、開けない状態（入力中など）のこともあるので知らせない。枠には数えて、時間を使いすぎない
+          otherRead++;
+          console.warn(`[portal] 詳細 ${no}: ${msg}`);
+        }
       }
     }
     if (yearsSearched.length === 0) {
