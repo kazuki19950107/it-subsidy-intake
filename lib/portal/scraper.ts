@@ -373,17 +373,7 @@ async function collectAllRows(
   all.push(...first);
   onPage?.(first, 1);
 
-  const pageNumbers = await page.$$eval('a', (as) =>
-    Array.from(
-      new Set(
-        as
-          .filter((a) => (a as HTMLElement).offsetParent !== null)
-          .map((a) => (a.textContent ?? '').trim())
-          .filter((t) => /^\d+$/.test(t))
-          .map((t) => Number(t)),
-      ),
-    ).sort((a, b) => a - b),
-  );
+  const pageNumbers = await resultPageNumbers(page);
 
   for (const n of pageNumbers) {
     if (n <= 1) continue;
@@ -411,6 +401,31 @@ async function gotoResultPage(page: Page, n: number): Promise<void> {
       { timeout: 15_000 },
     )
     .catch(() => {});
+}
+
+/** その行が一覧に出るまで待つ（出なければ false） */
+async function waitRow(page: Page, applicationNo: string, timeout: number): Promise<boolean> {
+  return page
+    .locator('table tbody tr', { hasText: applicationNo })
+    .first()
+    .waitFor({ state: 'visible', timeout })
+    .then(() => true)
+    .catch(() => false);
+}
+
+/** 検索結果のページ番号（見えているリンク） */
+async function resultPageNumbers(page: Page): Promise<number[]> {
+  return page.$$eval('a', (as) =>
+    Array.from(
+      new Set(
+        as
+          .filter((a) => (a as HTMLElement).offsetParent !== null)
+          .map((a) => (a.textContent ?? '').trim())
+          .filter((t) => /^\d+$/.test(t))
+          .map((t) => Number(t)),
+      ),
+    ).sort((a, b) => a - b),
+  );
 }
 
 /** その行が一覧に見えているか */
@@ -625,13 +640,25 @@ export async function scrapePortalCases(
     detailTargets = targets.filter((t) => t.priority).length;
     // 対象の行が見えていなければ、検索画面を開き直してその年度を検索し、そのページを開く
     const showRow = async (t: DetailTarget) => {
-      if (await rowVisible(page, t.row.application_no)) return;
+      const no = t.row.application_no;
+      if (await rowVisible(page, no)) return;
       await navigateToList(page);
-      await runSearch(page, t.year, '');
-      if (t.pageNo > 1) await gotoResultPage(page, t.pageNo);
-      if (!(await rowVisible(page, t.row.application_no))) {
-        throw new Error('一覧にその申請が見つかりません');
+      // 前の検索結果（別の年度や「該当なし」）が画面に残っていると、それを新しい結果と取り違えるので、
+      // 今の結果と違うものが出るまで待つ
+      const before = await resultSignature(page);
+      await runSearch(page, t.year, before);
+      if (!(await waitRow(page, no, t.pageNo > 1 ? 8_000 : 15_000)) && t.pageNo > 1) {
+        await gotoResultPage(page, t.pageNo).catch(() => {});
+        if (await waitRow(page, no, 8_000)) return;
       }
+      if (await rowVisible(page, no)) return;
+      // 並びが変わってページがずれたときのため、ほかのページも探す
+      for (const n of await resultPageNumbers(page)) {
+        if (n === t.pageNo) continue;
+        await gotoResultPage(page, n).catch(() => {});
+        if (await rowVisible(page, no)) return;
+      }
+      throw new Error(`一覧にその申請が見つかりません（${t.year} ${t.pageNo}ページ目・表示中: ${await resultSignature(page)}）`);
     };
     const detailStarted = Date.now();
     const otherFailed: string[] = [];
