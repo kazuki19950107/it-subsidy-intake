@@ -3,6 +3,7 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import type { Application, PortalCase, Tool } from '@/lib/supabase/types';
 import { namesLikelyMatch } from './match';
 import { matchToolMaster, type PortalTool } from './detail';
+import { mergeToolNameVariants } from './toolNames';
 
 export type PortalCaseWithVendor = PortalCase & {
   vendor_name: string;
@@ -114,7 +115,9 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
         : null,
     });
   }
-  return Array.from(byNo.values());
+  const list = Array.from(byNo.values());
+  mergeToolNameVariants(list);
+  return list;
 }
 
 /** 申請詳細用: 一致する案件と、名前が似ている候補 */
