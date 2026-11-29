@@ -457,6 +457,8 @@ export type ScrapeResult = {
   yearsSearched: string[];
   /** 起動したときのサーバーの様子（成功した回も残して、失敗した回と比べる） */
   server: string;
+  /** 詳細の読み取りの結果（対象・読めた・失敗の数と、失敗の例） */
+  detail: string;
 };
 
 export type ScrapeOptions = {
@@ -632,12 +634,25 @@ export async function scrapePortalCases(
       }
     };
     const detailStarted = Date.now();
+    const otherFailed: string[] = [];
+    let stopReason = '';
     for (const t of targets) {
       // 時間切れでブラウザが閉じられても、一覧は読み終えているので、詳細だけやめて一覧は保存する
-      if (timedOut) break;
-      if (Object.keys(details).length >= maxDetails) break;
-      if (Date.now() - detailStarted > (options.detailBudgetMs ?? 30_000)) break;
-      if (options.detailDeadlineMs != null && Date.now() - scrapeStarted > options.detailDeadlineMs) break;
+      if (timedOut) {
+        stopReason = '時間切れ';
+        break;
+      }
+      if (Object.keys(details).length >= maxDetails) {
+        stopReason = `1回の上限${maxDetails}件`;
+        break;
+      }
+      if (
+        Date.now() - detailStarted > (options.detailBudgetMs ?? 30_000) ||
+        (options.detailDeadlineMs != null && Date.now() - scrapeStarted > options.detailDeadlineMs)
+      ) {
+        stopReason = '詳細に使える時間を使い切った';
+        break;
+      }
       if (!t.priority && otherRead >= (options.otherDetailsMax ?? maxDetails)) continue;
       const no = t.row.application_no;
       try {
@@ -656,6 +671,7 @@ export async function scrapePortalCases(
         } else {
           // 紐付いていない案件は、開けない状態（入力中など）のこともあるので知らせない。枠には数えて、時間を使いすぎない
           otherRead++;
+          otherFailed.push(`${no}: ${msg}`);
           console.warn(`[portal] 詳細 ${no}: ${msg}`);
         }
       }
@@ -680,7 +696,14 @@ export async function scrapePortalCases(
     // セッションを残さない
     await visibleText(page, 'ログアウト').first().click({ timeout: 5_000 }).catch(() => {});
 
-    return { rows, details, warnings, detailNotes, yearsSearched, server: diagText() };
+    const otherTargets = targets.length - detailTargets;
+    const detail =
+      `詳細: 紐付き ${read}/${detailTargets}件・紐付いていない案件 ${otherRead - otherFailed.length}件読めた` +
+      `（まだ読んでいない ${otherTargets}件中、失敗 ${otherFailed.length}件）` +
+      (stopReason ? `・途中でやめた理由: ${stopReason}` : '') +
+      (otherFailed.length > 0 ? ` 例: ${otherFailed.slice(0, 3).join(' / ')}` : '');
+
+    return { rows, details, warnings, detailNotes, yearsSearched, server: diagText(), detail };
   } catch (e) {
     if (timedOut) {
       const sec = Math.round((options.timeBudgetMs ?? SCRAPE_TIME_BUDGET_MS) / 1000);

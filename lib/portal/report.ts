@@ -37,6 +37,8 @@ export type RunChanges = {
   otherList?: OtherChange[];
   /** 起動したときのサーバーの様子（失敗した回と比べる調査用） */
   server?: string;
+  /** 詳細（申請内容）の読み取りの結果。読めなかった理由を後から見るため */
+  detail?: string;
 };
 
 export type CronRun = {

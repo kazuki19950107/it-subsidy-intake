@@ -182,7 +182,7 @@ export async function syncVendorPortal(
       .not('portal_application_no', 'is', null);
     const linkedNos = new Set(((linkedRows ?? []) as Array<{ portal_application_no: string }>).map((r) => r.portal_application_no));
 
-    const { rows, details, warnings, detailNotes, yearsSearched, server } = await scrapePortalCases(vendor.portal_login_id, password, {
+    const { rows, details, warnings, detailNotes, yearsSearched, server, detail } = await scrapePortalCases(vendor.portal_login_id, password, {
       // 詳細がまだ無い・状態が変わったものを読む（紐付いた案件は30日たったものも読み直す）。
       // 紐付いていない案件も、入っているツールを知るために読む。紐付いた案件を先にし、
       // それ以外は1回20件まで。少しずつ読んで、何回かの同期で全件そろう
@@ -315,6 +315,7 @@ export async function syncVendorPortal(
         isNew: o.isNew,
       })),
       server,
+      detail,
     };
     const { error: saveError } = await supabase.from('portal_sync_runs').update({ ...done, changes }).eq('id', runId);
     if (saveError) {
