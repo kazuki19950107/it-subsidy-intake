@@ -260,7 +260,15 @@ const NO_HIT_RE =
  * 指定年度で「コンソーシアム全体で検索」を実行し、結果テーブルが出るまで待つ。
  * 0 件のときは false。
  */
-async function runSearch(page: Page, fiscalYear: string, prevSignature: string): Promise<boolean> {
+/** 年度ごとに、どちらの検索ボタンを押したか（「全体」か「通常」）。0件の原因を調べるため */
+type SearchLog = string[];
+
+async function runSearch(
+  page: Page,
+  fiscalYear: string,
+  prevSignature: string,
+  log?: SearchLog,
+): Promise<boolean> {
   // 検索条件タブへ
   await clickIfVisible(page, '検索条件', 1_000);
   await page.waitForTimeout(400);
@@ -286,6 +294,7 @@ async function runSearch(page: Page, fiscalYear: string, prevSignature: string):
   if (await hasVisibleRows(page)) {
     const sig = await resultSignature(page);
     if (sig && sig !== prevSignature) {
+      log?.push(`${fiscalYear}=自動`);
       await debugShot(page, `search-${fiscalYear}-rows`);
       return true;
     }
@@ -298,7 +307,13 @@ async function runSearch(page: Page, fiscalYear: string, prevSignature: string):
   // 短いタイムアウトで打ち切り、結果テーブルの出現確認に進む
   const wideBtn = page.locator('a, button', { hasText: /^\s*コンソーシアム全体で検索\s*$/ }).locator('visible=true').first();
   const searchBtn = page.locator('a, button', { hasText: /^\s*検索\s*$/ }).locator('visible=true').last();
-  const target = (await wideBtn.isVisible().catch(() => false)) ? wideBtn : searchBtn;
+  // 「コンソーシアム全体で検索」は描画が遅れることがある。通常の検索だと自社の分しか出ず 0 件になるので、少し待つ
+  const wide = await wideBtn
+    .waitFor({ state: 'visible', timeout: 6_000 })
+    .then(() => true)
+    .catch(() => false);
+  const target = wide ? wideBtn : searchBtn;
+  log?.push(`${fiscalYear}=${wide ? '全体' : '通常'}`);
   if (!(await target.isVisible().catch(() => false))) {
     // ボタンが無いのに結果が出ているなら自動検索済みとみなす
     if (await hasVisibleRows(page)) {
@@ -585,6 +600,7 @@ export async function scrapePortalCases(
 
     const map = new Map<string, PortalRow>();
     const warnings: string[] = [];
+    const searchLog: SearchLog = [];
     // 詳細（交付申請 確認）: 一覧の各ページで、対象の行だけボタンから開いて読む
     const details: Record<string, PortalDetail> = {};
     const detailNotes: string[] = [];
@@ -602,9 +618,12 @@ export async function scrapePortalCases(
     let prevSignature = '';
     for (const year of years) {
       try {
-        const hit = await runSearch(page, year, prevSignature);
+        const hit = await runSearch(page, year, prevSignature, searchLog);
         yearsSearched.push(year);
-        if (!hit) continue;
+        if (!hit) {
+          searchLog.push(`${year}: 0件`);
+          continue;
+        }
         prevSignature = await resultSignature(page);
         const cells = await collectAllRows(page, (pageCells, pageNo) => {
           if (!options.shouldReadDetail) return;
@@ -616,6 +635,7 @@ export async function scrapePortalCases(
           }
         });
         rowsSeen += cells.length;
+        searchLog.push(`${year}: ${cells.length}件`);
         for (const c of cells) {
           const row = toPortalRow(c, year);
           if (row && !map.has(row.application_no)) map.set(row.application_no, row);
@@ -729,6 +749,7 @@ export async function scrapePortalCases(
 
     const otherTargets = targets.length - detailTargets;
     const detail =
+      `検索: ${searchLog.join('・')} / ` +
       `詳細: 紐付き ${read}/${detailTargets}件・紐付いていない案件 ${otherRead - otherFailed.length}件読めた` +
       `（まだ読んでいない ${otherTargets}件中、失敗 ${otherFailed.length}件）` +
       (stopReason ? `・途中でやめた理由: ${stopReason}` : '') +

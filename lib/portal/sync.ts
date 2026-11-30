@@ -296,7 +296,14 @@ export async function syncVendorPortal(
       matched_count: matched,
       // 成功扱いだが一部年度で失敗した場合はここに残す（画面で注意表示）
       error:
-        [warnings.length > 0 ? `一部の年度で失敗: ${warnings.join(' / ')}` : null, ...detailNotes]
+        [
+          warnings.length > 0 ? `一部の年度で失敗: ${warnings.join(' / ')}` : null,
+          // 前は案件があったのに 0 件のときは、ポータルの検索がうまくいかなかった可能性が高い（案件は消さずに残している）
+          rows.length === 0 && previous.size > 0
+            ? `前回は${previous.size}件ありましたが、今回は0件でした（ポータルの検索で何も出ませんでした。案件は消していません）`
+            : null,
+          ...detailNotes,
+        ]
           .filter(Boolean)
           .join(' / ')
           .slice(0, 2000) || null,
