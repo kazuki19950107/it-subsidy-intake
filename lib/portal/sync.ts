@@ -185,7 +185,7 @@ export async function syncVendorPortal(
     const { rows, details, warnings, detailNotes, yearsSearched, server, detail, detailFailed } = await scrapePortalCases(vendor.portal_login_id, password, {
       // 詳細がまだ無い・状態が変わったものを読む（紐付いた案件は30日たったものも読み直す）。
       // 紐付いていない案件も、入っているツールを知るために読む。紐付いた案件を先にし、
-      // それ以外は1回20件まで。少しずつ読んで、何回かの同期で全件そろう
+      // それ以外は1回40件まで。少しずつ読んで、何回かの同期で全件そろう
       shouldReadDetail: (r) => {
         const prev = prevByNo.get(r.application_no);
         const d = detailFromRaw(prev?.raw);
@@ -209,11 +209,11 @@ export async function syncVendorPortal(
       },
       isPriorityDetail: (r) => linkedNos.has(r.application_no),
       maxDetails: 30,
-      otherDetailsMax: 20,
+      otherDetailsMax: 40,
       // 1回の呼び出しで同期するのは1社だけ。詳細は一覧を全部読んだあとに読む。
-      // 詳細は90秒まで、ブラウザ起動から190秒を過ぎたら読まない（230秒で打ち切る前にやめる）
-      detailBudgetMs: 90_000,
-      detailDeadlineMs: 190_000,
+      // 詳細は150秒まで、ブラウザ起動から180秒を過ぎたら読まない（230秒で打ち切る前にやめる）
+      detailBudgetMs: 150_000,
+      detailDeadlineMs: 180_000,
     });
     const now = new Date().toISOString();
     const portalChanges = diffPortalRows(previous, rows);

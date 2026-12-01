@@ -268,6 +268,8 @@ async function runSearch(
   fiscalYear: string,
   prevSignature: string,
   log?: SearchLog,
+  /** 指定すると、その交付申請番号だけを検索する（詳細を開くときに使う） */
+  applicationNo?: string,
 ): Promise<boolean> {
   // 検索条件タブへ
   await clickIfVisible(page, '検索条件', 1_000);
@@ -289,9 +291,15 @@ async function runSearch(
   }
   await page.waitForTimeout(1_200);
 
+  if (applicationNo) {
+    // 検索条件の最初の入力欄が「交付申請番号」（2026-12 に画面で確認）
+    await clickIfVisible(page, '検索条件', 1_000);
+    await page.locator('input[type="text"]').locator('visible=true').first().fill(applicationNo, { timeout: 8_000 });
+  }
+
   // 年度を選んだ時点でポータルが自動検索して結果タブに切り替わることがある。
   // 前回と同じ結果（使い回し）でなければそのまま採用する
-  if (await hasVisibleRows(page)) {
+  if (!applicationNo && (await hasVisibleRows(page))) {
     const sig = await resultSignature(page);
     if (sig && sig !== prevSignature) {
       log?.push(`${fiscalYear}=自動`);
@@ -531,11 +539,19 @@ async function readDetailFromList(page: Page, applicationNo: string): Promise<Po
     .catch(() => {
       throw new Error('「申請内容確認」を押せません（入力中などでボタンが無い可能性）');
     });
-  const opened = await visibleText(page, '補助金申請額合計')
-    .first()
-    .waitFor({ timeout: 20_000 })
+  // 「交付申請破棄」など、ツールや金額の欄が無い案件もあるので、申請情報の欄が出たら読む
+  const opened = await page
+    .waitForFunction(
+      (no) => /\/IT-113\//.test(location.pathname) && document.body.innerText.replace(/\s/g, '').includes(no),
+      applicationNo,
+      { timeout: 20_000 },
+    )
     .then(() => true)
     .catch(() => false);
+  // ツールの表は少し遅れて出ることがあるので、出るまで少し待つ（無い案件もある）
+  if (opened) {
+    await visibleText(page, '補助金申請額合計').first().waitFor({ timeout: 4_000 }).catch(() => {});
+  }
   if (!opened) {
     const shown = ((await page.locator('body').innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').slice(0, 120);
     // 一覧に戻しておく（次の案件を読めるように）
@@ -684,29 +700,17 @@ export async function scrapePortalCases(
     );
     detailTargets = targets.filter((t) => t.priority).length;
     // 対象の行が見えていなければ、検索画面を開き直してその年度を検索し、そのページを開く
+    // 対象の行が見えていなければ、検索画面を開き直して、その交付申請番号だけで検索する
+    // （ページ送りをしないので確実。手で試して確かめた方法）
     const showRow = async (t: DetailTarget) => {
       const no = t.row.application_no;
       if (await rowVisible(page, no)) return;
       await navigateToList(page);
-      // 前の検索結果（別の年度や「該当なし」）が画面に残っていると、それを新しい結果と取り違えるので、
-      // 今の結果と違うものが出るまで待つ
-      const before = await resultSignature(page);
-      const hit = await runSearch(page, t.year, before);
-      if (!(await waitRow(page, no, t.pageNo > 1 ? 8_000 : 15_000)) && t.pageNo > 1) {
-        await gotoResultPage(page, t.pageNo).catch(() => {});
-        if (await waitRow(page, no, 8_000)) return;
-      }
-      if (await rowVisible(page, no)) return;
-      // 並びが変わってページがずれたときのため、ほかのページも探す
-      for (const n of await resultPageNumbers(page)) {
-        if (n === t.pageNo) continue;
-        await gotoResultPage(page, n).catch(() => {});
-        if (await rowVisible(page, no)) return;
-      }
-      // 何が画面に出ていたかを残す（次に直すときの手がかり）
+      const hit = await runSearch(page, t.year, await resultSignature(page), undefined, no);
+      if (await waitRow(page, no, 15_000)) return;
       const shown = ((await page.locator('body').innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').slice(0, 160);
       throw new Error(
-        `一覧にその申請が見つかりません（${t.year} ${t.pageNo}ページ目・検索結果${hit ? 'あり' : 'なし'}・表示中: ${await resultSignature(page)}・${new URL(page.url()).pathname}・画面: ${shown}）`,
+        `一覧にその申請が見つかりません（${t.year}・番号で検索・検索結果${hit ? 'あり' : 'なし'}・${new URL(page.url()).pathname}・画面: ${shown}）`,
       );
     };
     const detailStarted = Date.now();
