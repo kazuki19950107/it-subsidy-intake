@@ -16,7 +16,7 @@ import { addHistory, applyPortalStatus } from '@/lib/cases/service';
 import { roundFromPortal } from './match';
 import type { PortalDetail } from './detail';
 import type { RunChanges } from './report';
-import { applyPortalDetailToCase, detailFromRaw } from './applyDetail';
+import { applyPortalDetailToCase, detailFailedFromRaw, detailFromRaw } from './applyDetail';
 import { ensureVendorContract } from '@/lib/vendorDocs/service';
 
 export type CaseStatusChange = {
@@ -182,13 +182,24 @@ export async function syncVendorPortal(
       .not('portal_application_no', 'is', null);
     const linkedNos = new Set(((linkedRows ?? []) as Array<{ portal_application_no: string }>).map((r) => r.portal_application_no));
 
-    const { rows, details, warnings, detailNotes, yearsSearched, server, detail } = await scrapePortalCases(vendor.portal_login_id, password, {
+    const { rows, details, warnings, detailNotes, yearsSearched, server, detail, detailFailed } = await scrapePortalCases(vendor.portal_login_id, password, {
       // 詳細がまだ無い・状態が変わったものを読む（紐付いた案件は30日たったものも読み直す）。
       // 紐付いていない案件も、入っているツールを知るために読む。紐付いた案件を先にし、
       // それ以外は1回20件まで。少しずつ読んで、何回かの同期で全件そろう
       shouldReadDetail: (r) => {
         const prev = prevByNo.get(r.application_no);
         const d = detailFromRaw(prev?.raw);
+        // 紐付いていない案件で、前に開けなかったもの（入力中など）は、状態が変わるか7日たつまで読まない。
+        // 毎回同じ案件で時間を使い切って、ほかの案件が読めなくなるのを防ぐ
+        const failed = detailFailedFromRaw(prev?.raw);
+        if (
+          failed &&
+          !linkedNos.has(r.application_no) &&
+          failed.status === (r.status ?? '') &&
+          Date.now() - new Date(failed.at).getTime() < 7 * 86400_000
+        ) {
+          return false;
+        }
         if (!d) return true;
         // 会社名・住所を読むようにする前に読んだ詳細は、もう一度読む
         if (!('basic_text' in d)) return true;
@@ -206,6 +217,7 @@ export async function syncVendorPortal(
     });
     const now = new Date().toISOString();
     const portalChanges = diffPortalRows(previous, rows);
+    const failedNos = new Set(detailFailed);
     const detailOf = (no: string): PortalDetail | null => details[no] ?? detailFromRaw(prevByNo.get(no)?.raw);
 
     if (rows.length > 0) {
@@ -220,7 +232,17 @@ export async function syncVendorPortal(
         status_updated_on: r.status_updated_on,
         handler_name: r.handler_name,
         // 詳細は読み直したときだけ更新し、それ以外は前回の内容を残す
-        raw: { cells: r.raw, fiscal_year: r.fiscal_year, detail: detailOf(r.application_no) },
+        raw: {
+          cells: r.raw,
+          fiscal_year: r.fiscal_year,
+          detail: detailOf(r.application_no),
+          // 詳細を開けなかった記録（読めたら消す）
+          detail_failed: details[r.application_no]
+            ? null
+            : failedNos.has(r.application_no)
+              ? { at: now, status: r.status ?? '' }
+              : detailFailedFromRaw(prevByNo.get(r.application_no)?.raw),
+        },
         last_seen_at: now,
       }));
       // 500 件ずつ upsert

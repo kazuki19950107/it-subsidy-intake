@@ -10,6 +10,12 @@ export function detailFromRaw(raw: unknown): PortalDetail | null {
   return d && typeof d === 'object' ? (d as PortalDetail) : null;
 }
 
+/** 詳細を開けなかった記録（いつ・そのときの状態） */
+export function detailFailedFromRaw(raw: unknown): { at: string; status: string } | null {
+  const f = (raw as { detail_failed?: unknown } | null)?.detail_failed as { at?: unknown; status?: unknown } | null | undefined;
+  return f && typeof f.at === 'string' ? { at: f.at, status: typeof f.status === 'string' ? f.status : '' } : null;
+}
+
 /**
  * ポータルの詳細（回次・ツール・補助金申請額・法人番号・代表者）で、案件の空欄を埋める。
  * 入力済みの項目は上書きしない。補助金額を入れたらフィーと請求予定を計算し直す。

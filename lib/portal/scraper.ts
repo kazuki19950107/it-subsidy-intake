@@ -489,6 +489,8 @@ export type ScrapeResult = {
   server: string;
   /** 詳細の読み取りの結果（対象・読めた・失敗の数と、失敗の例） */
   detail: string;
+  /** 詳細を読めなかった、紐付いていない案件の交付申請番号（しばらく読まずにおくため） */
+  detailFailed: string[];
 };
 
 export type ScrapeOptions = {
@@ -521,8 +523,25 @@ export const SCRAPE_TIME_BUDGET_MS = 230_000;
  */
 async function readDetailFromList(page: Page, applicationNo: string): Promise<PortalDetail | null> {
   const row = page.locator('table tbody tr', { hasText: applicationNo }).first();
-  await row.getByText('申請内容確認', { exact: true }).first().click({ timeout: 10_000 });
-  await visibleText(page, '補助金申請額合計').first().waitFor({ timeout: 20_000 });
+  // どの段階で止まったかを分けて残す（直すときの手がかり）
+  await row
+    .getByText('申請内容確認', { exact: true })
+    .first()
+    .click({ timeout: 10_000 })
+    .catch(() => {
+      throw new Error('「申請内容確認」を押せません（入力中などでボタンが無い可能性）');
+    });
+  const opened = await visibleText(page, '補助金申請額合計')
+    .first()
+    .waitFor({ timeout: 20_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!opened) {
+    const shown = ((await page.locator('body').innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').slice(0, 120);
+    // 一覧に戻しておく（次の案件を読めるように）
+    await visibleText(page, '戻る').first().click({ timeout: 5_000 }).catch(() => {});
+    throw new Error(`申請内容の画面が出ません（画面: ${shown}）`);
+  }
   const { text, toolRows } = await page.evaluate(() => {
     const tables = Array.from(document.querySelectorAll('table'));
     const t = tables.find((x) => /ITツール名/.test(x.innerText) && /カテゴリー/.test(x.innerText));
@@ -535,7 +554,13 @@ async function readDetailFromList(page: Page, applicationNo: string): Promise<Po
   });
   // 一覧に戻る（検索結果は残る）
   await visibleText(page, '戻る').first().click({ timeout: 10_000 });
-  await page.locator('table tbody tr').first().waitFor({ state: 'visible', timeout: 20_000 });
+  await page
+    .locator('table tbody tr')
+    .first()
+    .waitFor({ state: 'visible', timeout: 20_000 })
+    .catch(() => {
+      // 読めた内容は使う。一覧へは次の案件のときに開き直す
+    });
   // 別の案件や別の画面を読んでいないか（番号が本文にあるか）を確かめる
   if (!text.replace(/\s/g, '').includes(applicationNo)) return null;
   return parsePortalDetail(text, toolRows);
@@ -686,6 +711,7 @@ export async function scrapePortalCases(
     };
     const detailStarted = Date.now();
     const otherFailed: string[] = [];
+    const detailFailedNos: string[] = [];
     let stopReason = '';
     for (const t of targets) {
       // 時間切れでブラウザが閉じられても、一覧は読み終えているので、詳細だけやめて一覧は保存する
@@ -723,6 +749,7 @@ export async function scrapePortalCases(
           // 紐付いていない案件は、開けない状態（入力中など）のこともあるので知らせない。枠には数えて、時間を使いすぎない
           otherRead++;
           otherFailed.push(`${no}: ${msg}`);
+          detailFailedNos.push(no);
           console.warn(`[portal] 詳細 ${no}: ${msg}`);
         }
       }
@@ -755,7 +782,7 @@ export async function scrapePortalCases(
       (stopReason ? `・途中でやめた理由: ${stopReason}` : '') +
       (otherFailed.length > 0 ? ` 例: ${otherFailed.slice(0, 3).join(' / ')}` : '');
 
-    return { rows, details, warnings, detailNotes, yearsSearched, server: diagText(), detail };
+    return { rows, details, warnings, detailNotes, yearsSearched, server: diagText(), detail, detailFailed: detailFailedNos };
   } catch (e) {
     if (timedOut) {
       const sec = Math.round((options.timeBudgetMs ?? SCRAPE_TIME_BUDGET_MS) / 1000);
