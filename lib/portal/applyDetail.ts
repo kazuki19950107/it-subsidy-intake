@@ -10,10 +10,27 @@ export function detailFromRaw(raw: unknown): PortalDetail | null {
   return d && typeof d === 'object' ? (d as PortalDetail) : null;
 }
 
-/** 詳細を開けなかった記録（いつ・そのときの状態） */
-export function detailFailedFromRaw(raw: unknown): { at: string; status: string } | null {
-  const f = (raw as { detail_failed?: unknown } | null)?.detail_failed as { at?: unknown; status?: unknown } | null | undefined;
-  return f && typeof f.at === 'string' ? { at: f.at, status: typeof f.status === 'string' ? f.status : '' } : null;
+/**
+ * 詳細を開けなかった記録（いつ・そのときの状態・ポータル側で開けない状態だったか）。
+ * closed が無い古い記録は、こちら側の失敗として扱う（すぐ読み直す）
+ */
+export function detailFailedFromRaw(raw: unknown): { at: string; status: string; closed: boolean } | null {
+  const f = (raw as { detail_failed?: unknown } | null)?.detail_failed as
+    | { at?: unknown; status?: unknown; closed?: unknown }
+    | null
+    | undefined;
+  return f && typeof f.at === 'string'
+    ? { at: f.at, status: typeof f.status === 'string' ? f.status : '', closed: f.closed === true }
+    : null;
+}
+
+/**
+ * 詳細を開けなかった案件を、次に読みに行くまで待つ時間（ミリ秒）。
+ * ポータルに「申請内容確認」ボタンが無い（入力中・辞退済など）ときは、状態が変わるまで開けないので長く待つ。
+ * 一覧で見つからなかったなど、こちら側の失敗は次の同期の回（半日後）には読み直す。
+ */
+export function detailRetryWaitMs(failed: { closed: boolean }): number {
+  return failed.closed ? 7 * 86400_000 : 6 * 3600_000;
 }
 
 /**

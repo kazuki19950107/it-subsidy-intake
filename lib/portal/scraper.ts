@@ -515,8 +515,11 @@ export type ScrapeResult = {
   server: string;
   /** 詳細の読み取りの結果（対象・読めた・失敗の数と、失敗の例） */
   detail: string;
-  /** 詳細を読めなかった、紐付いていない案件の交付申請番号（しばらく読まずにおくため） */
-  detailFailed: string[];
+  /**
+   * 詳細を読めなかった、紐付いていない案件（しばらく読まずにおくため）。
+   * closed は「申請内容確認」ボタンが無く、ポータル側で開けない状態だったもの
+   */
+  detailFailed: Array<{ no: string; closed: boolean }>;
 };
 
 export type ScrapeOptions = {
@@ -542,6 +545,9 @@ export type ScrapeOptions = {
  */
 export const SCRAPE_TIME_BUDGET_MS = 230_000;
 
+/** ポータル側で詳細を開けない状態（行に「申請内容確認」ボタンが無い） */
+class DetailClosedError extends Error {}
+
 /**
  * 一覧の行の「申請内容確認」を押して「交付申請 確認」画面を読み、「戻る」で一覧に戻る。
  * ポータルは URL を直接開くとログイン画面に戻されるため、必ず一覧のボタンから開く。
@@ -555,7 +561,7 @@ async function readDetailFromList(page: Page, applicationNo: string): Promise<Po
     .first()
     .click({ timeout: 10_000 })
     .catch(() => {
-      throw new Error('「申請内容確認」を押せません（入力中などでボタンが無い可能性）');
+      throw new DetailClosedError('「申請内容確認」を押せません（入力中などでボタンが無い可能性）');
     });
   // 「交付申請破棄」など、ツールや金額の欄が無い案件もあるので、申請情報の欄が出たら読む
   const opened = await page
@@ -733,7 +739,7 @@ export async function scrapePortalCases(
     };
     const detailStarted = Date.now();
     const otherFailed: string[] = [];
-    const detailFailedNos: string[] = [];
+    const detailFailedNos: Array<{ no: string; closed: boolean }> = [];
     let stopReason = '';
     for (const t of targets) {
       // 時間切れでブラウザが閉じられても、一覧は読み終えているので、詳細だけやめて一覧は保存する
@@ -771,7 +777,7 @@ export async function scrapePortalCases(
           // 紐付いていない案件は、開けない状態（入力中など）のこともあるので知らせない。枠には数えて、時間を使いすぎない
           otherRead++;
           otherFailed.push(`${no}: ${msg}`);
-          detailFailedNos.push(no);
+          detailFailedNos.push({ no, closed: e instanceof DetailClosedError });
           console.warn(`[portal] 詳細 ${no}: ${msg}`);
         }
       }

@@ -16,7 +16,7 @@ import { addHistory, applyPortalStatus } from '@/lib/cases/service';
 import { roundFromPortal } from './match';
 import type { PortalDetail } from './detail';
 import type { RunChanges } from './report';
-import { applyPortalDetailToCase, detailFailedFromRaw, detailFromRaw } from './applyDetail';
+import { applyPortalDetailToCase, detailFailedFromRaw, detailFromRaw, detailRetryWaitMs } from './applyDetail';
 import { ensureVendorContract } from '@/lib/vendorDocs/service';
 
 export type CaseStatusChange = {
@@ -189,14 +189,15 @@ export async function syncVendorPortal(
       shouldReadDetail: (r) => {
         const prev = prevByNo.get(r.application_no);
         const d = detailFromRaw(prev?.raw);
-        // 紐付いていない案件で、前に開けなかったもの（入力中など）は、状態が変わるか7日たつまで読まない。
+        // 紐付いていない案件で、前に開けなかったものは、状態が変わるか、しばらくたつまで読まない
+        // （ボタンが無くて開けないものは7日、一覧で見つからなかったなどは6時間）。
         // 毎回同じ案件で時間を使い切って、ほかの案件が読めなくなるのを防ぐ
         const failed = detailFailedFromRaw(prev?.raw);
         if (
           failed &&
           !linkedNos.has(r.application_no) &&
           failed.status === (r.status ?? '') &&
-          Date.now() - new Date(failed.at).getTime() < 7 * 86400_000
+          Date.now() - new Date(failed.at).getTime() < detailRetryWaitMs(failed)
         ) {
           return false;
         }
@@ -217,7 +218,7 @@ export async function syncVendorPortal(
     });
     const now = new Date().toISOString();
     const portalChanges = diffPortalRows(previous, rows);
-    const failedNos = new Set(detailFailed);
+    const failedNow = new Map(detailFailed.map((f) => [f.no, f.closed]));
     const detailOf = (no: string): PortalDetail | null => details[no] ?? detailFromRaw(prevByNo.get(no)?.raw);
 
     if (rows.length > 0) {
@@ -239,8 +240,8 @@ export async function syncVendorPortal(
           // 詳細を開けなかった記録（読めたら消す）
           detail_failed: details[r.application_no]
             ? null
-            : failedNos.has(r.application_no)
-              ? { at: now, status: r.status ?? '' }
+            : failedNow.has(r.application_no)
+              ? { at: now, status: r.status ?? '', closed: failedNow.get(r.application_no) === true }
               : detailFailedFromRaw(prevByNo.get(r.application_no)?.raw),
         },
         last_seen_at: now,
