@@ -260,6 +260,9 @@ const NO_HIT_RE =
  * 指定年度で「コンソーシアム全体で検索」を実行し、結果テーブルが出るまで待つ。
  * 0 件のときは false。
  */
+/** 「該当なし」がこの時間出続けたら、本当に 0 件とみなす（前の検索の表示が残っているだけのことがあるため） */
+const NO_HIT_STABLE_MS = 5_000;
+
 /** 年度ごとに、どちらの検索ボタンを押したか（「全体」か「通常」）。0件の原因を調べるため */
 type SearchLog = string[];
 
@@ -341,10 +344,18 @@ async function runSearch(
 
   const deadline = Date.now() + 150_000;
   let confirmed = false;
+  // 「該当なし」が出続けている時間。検索を押した直後に「検索結果」タブを開くと、
+  // 新しい結果が出るまでの 1〜2 秒、前の年度の「該当なし」や行がそのまま見える（2026-12 に確認）。
+  // それを今回の結果と取りちがえないように、「該当なし」はしばらく出続けたときだけ信じる
+  let noHitSince = 0;
   while (Date.now() < deadline) {
     if (await hasVisibleRows(page)) {
-      await debugShot(page, `search-${fiscalYear}-rows`);
-      return true;
+      // 前の検索の行が残っているだけなら、新しい結果が出るまで待つ
+      const stale = prevSignature !== '' && (await resultSignature(page)) === prevSignature;
+      if (!stale) {
+        await debugShot(page, `search-${fiscalYear}-rows`);
+        return true;
+      }
     }
     // 「時間がかかる場合がありますが、よろしいですか？」→ はい（コンソーシアム検索時のみ出る）
     if (!confirmed && (await clickIfVisible(page, 'はい', 300))) {
@@ -358,8 +369,11 @@ async function runSearch(
       await resultTab.click().catch(() => {});
       await page.waitForTimeout(500);
       if (await hasVisibleRows(page)) {
-        await debugShot(page, `search-${fiscalYear}-rows`);
-        return true;
+        const stale = prevSignature !== '' && (await resultSignature(page)) === prevSignature;
+        if (!stale) {
+          await debugShot(page, `search-${fiscalYear}-rows`);
+          return true;
+        }
       }
     }
     // 必須未入力などの入力エラー
@@ -372,7 +386,11 @@ async function runSearch(
       throw new PortalError(`検索条件の入力エラー（${fiscalYear}）: 画面構成が変わった可能性`, 'list');
     }
     const noHit = await visibleText(page, NO_HIT_RE).first().isVisible().catch(() => false);
-    if (noHit) {
+    if (!noHit) {
+      noHitSince = 0;
+    } else if (!noHitSince) {
+      noHitSince = Date.now();
+    } else if (Date.now() - noHitSince >= NO_HIT_STABLE_MS) {
       await debugShot(page, `search-${fiscalYear}-empty`);
       return false;
     }
