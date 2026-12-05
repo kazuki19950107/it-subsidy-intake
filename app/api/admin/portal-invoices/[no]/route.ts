@@ -1,24 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { z } from 'zod';
-import { InvoiceError } from '@/lib/billing/invoiceService';
-import { issuePortalInvoice } from '@/lib/billing/defaultInvoice';
+import { handleDraft, handleIssue } from '@/lib/billing/invoiceRoute';
 import { normalizeApplicationNo } from '@/lib/portal/normalize';
 
-// ポータル案件の一覧でまとめて請求書を作るときに、1 件ずつ呼ぶ（交付申請番号ごと・今日の日付）
+// ポータル案件の一覧から請求書を作る（交付申請番号ごと）。紐付いた案件があれば案件として作る
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
-const schema = z.object({ kind: z.enum(['fee', 'vendor_to_client']) });
+async function target(params: Promise<{ no: string }>) {
+  const no = normalizeApplicationNo(decodeURIComponent((await params).no));
+  return no ? { portalNo: no } : null;
+}
+
+export async function GET(req: NextRequest, { params }: { params: Promise<{ no: string }> }) {
+  const t = await target(params);
+  if (!t) return NextResponse.json({ error: '交付申請番号がありません' }, { status: 400 });
+  return handleDraft(req, t);
+}
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ no: string }> }) {
-  const no = normalizeApplicationNo(decodeURIComponent((await params).no));
-  if (!no) return NextResponse.json({ error: '交付申請番号がありません' }, { status: 400 });
-  const parsed = schema.safeParse(await req.json().catch(() => ({})));
-  if (!parsed.success) return NextResponse.json({ error: '請求書の種類を選んでください' }, { status: 400 });
-  try {
-    return NextResponse.json(await issuePortalInvoice(no, parsed.data.kind, { type: 'staff' }));
-  } catch (e) {
-    if (e instanceof InvoiceError) return NextResponse.json({ error: e.message }, { status: 400 });
-    return NextResponse.json({ error: (e as Error).message }, { status: 500 });
-  }
+  const t = await target(params);
+  if (!t) return NextResponse.json({ error: '交付申請番号がありません' }, { status: 400 });
+  return handleIssue(req, t);
 }

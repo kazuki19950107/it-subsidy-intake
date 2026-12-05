@@ -5,18 +5,71 @@ import { computeFee } from '@/lib/cases/fee';
 import { detailFromRaw } from '@/lib/portal/applyDetail';
 import { matchToolMaster, type PortalDetail } from '@/lib/portal/detail';
 import { itemsFromPortal } from '@/lib/vendorDocs/template';
-import { clientParty, createVendorInvoice, loadVendorCaseContext, vendorIssuer, type VendorCaseContext } from '@/lib/vendorDocs/service';
-import { createInvoice, getInvoiceSettings, InvoiceError, issueInvoice, selfIssuer } from './invoiceService';
+import {
+  clientParty,
+  createVendorInvoice,
+  loadVendorCaseContext,
+  previewVendorInvoice,
+  vendorIssuer,
+  type VendorCaseContext,
+} from '@/lib/vendorDocs/service';
+import { missingSettings } from './invoice';
+import {
+  createInvoice,
+  InvoiceError,
+  issueInvoice,
+  previewFeeInvoicePdf,
+  previewPdf,
+  selfIssuer,
+  type InvoiceInput,
+  type InvoiceRecord,
+  type Issuer,
+} from './invoiceService';
 import type { Application, BillingSchedule, PortalCase, Tool, VendorContact } from '@/lib/supabase/types';
 
-// 一覧で選んだ案件の請求書を、ふだんの中身（宛先・品目・金額）のまま今日の日付で作る。
-// すでに作ってある案件は作り直さない（作り直すときは案件ごとの画面から）
+// 一覧で選んだ案件の請求書。ふだんの中身（宛名・品目・金額）を組み立て、
+// そのまま作る（まとめて作る）か、画面で直してから作る。
 
 export type InvoiceKind = 'fee' | 'vendor_to_client';
 
-export type DefaultInvoiceResult = { status: 'created' | 'exists'; invoice_no: string; total: number };
+/** 案件（当システムの申請）か、ポータル案件（交付申請番号） */
+export type InvoiceTarget = { applicationId: string } | { portalNo: string };
 
-async function existingInvoice(kind: InvoiceKind, by: { applicationId?: string | null; portalNo?: string | null }) {
+export type DefaultInvoiceResult = { status: 'created' | 'exists'; id: string; invoice_no: string; total: number };
+
+type DraftItem = { label: string; amount: number | null };
+
+/** 請求書の下書き（画面に出す中身と、作る・プレビューする方法） */
+type Draft = {
+  issuer: Issuer;
+  /** 発行元の設定を直す画面 */
+  settingsHref: string;
+  billTo: string;
+  address: string | null;
+  items: DraftItem[];
+  /** 自動で埋められなかったところ（手で入れれば作れる） */
+  warnings: string[];
+  preview: (input: InvoiceInput) => Promise<Buffer>;
+  issue: (input: InvoiceInput, actor: Actor) => Promise<InvoiceRecord>;
+};
+
+/** 画面に返す下書き */
+export type InvoiceDraftView = {
+  kind: InvoiceKind;
+  issuer_name: string;
+  missing_settings: string[];
+  settings_label: string;
+  settings_href: string;
+  amount_hint: string;
+  bill_to_name: string;
+  bill_to_address: string | null;
+  items: DraftItem[];
+  warnings: string[];
+  /** すでに作ってある請求書（作ると無効になり、作り直しになる） */
+  existing: { invoice_no: string; total: number } | null;
+};
+
+async function existingInvoice(kind: InvoiceKind, by: { applicationId: string | null; portalNo: string | null }) {
   const supabase = createServiceRoleClient();
   const or = [by.applicationId ? `application_id.eq.${by.applicationId}` : null, by.portalNo ? `portal_application_no.eq.${by.portalNo}` : null]
     .filter(Boolean)
@@ -24,14 +77,23 @@ async function existingInvoice(kind: InvoiceKind, by: { applicationId?: string |
   if (!or) return null;
   const { data } = await supabase
     .from('invoices')
-    .select('invoice_no, total')
+    .select('id, invoice_no, total')
     .or(or)
     .eq('kind', kind)
     .is('voided_at', null)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
-  return data as { invoice_no: string; total: number } | null;
+  return data as { id: string; invoice_no: string; total: number } | null;
+}
+
+function joinAddress(postal: string | null | undefined, address: string | null | undefined): string | null {
+  return [postal ? `〒${postal}` : null, address].filter(Boolean).join(' ') || null;
+}
+
+function amountHint(issuer: Issuer): string {
+  const rate = Math.round(issuer.settings.tax_rate * 100);
+  return issuer.settings.tax_mode === 'inclusive' ? `税込で入れる・消費税${rate}%を含む` : `税別で入れる・消費税${rate}%を上乗せ`;
 }
 
 // ───────────── ポータル案件（交付申請番号）から ─────────────
@@ -53,82 +115,85 @@ function roundLabel(src: PortalSource): string {
   return src.detail?.round != null ? `${src.detail.round}次` : (src.row.round ?? '');
 }
 
-/** フィーの請求書（ポータルの補助金申請額 × ツールの率）。宛先は取得元のベンダー */
-async function portalFeeInvoice(no: string, applicationId: string | null, actor: Actor): Promise<DefaultInvoiceResult> {
-  void actor;
+/** ポータルの補助金申請額 × ツールの率。分からないときは理由を warnings に入れる */
+async function portalFee(src: PortalSource): Promise<{ amount: number | null; toolName: string; warnings: string[] }> {
+  const warnings: string[] = [];
+  if (!src.detail) return { amount: null, toolName: '', warnings: ['ポータルの詳細（ツール・金額）がまだ読めていないので、金額を入れてください'] };
   const supabase = createServiceRoleClient();
-  const src = await loadPortalSource(no);
-  if (!src.detail) throw new InvoiceError('ポータルの詳細（ツール・金額）がまだ読めていません');
   const { data: toolRows } = await supabase.from('tools').select('*').eq('active', true).order('sort_order');
   const tool = matchToolMaster(src.detail.tools, (toolRows ?? []) as Tool[]);
-  if (!tool) throw new InvoiceError('ツールがツールマスタにありません（設定の「ツール」に足すとフィーが計算できます）');
+  if (!tool) {
+    warnings.push('ツールがツールマスタに無いので、金額を入れてください（設定の「ツール」に足すと自動で計算できます）');
+    return { amount: null, toolName: src.detail.tools[0]?.name ?? '', warnings };
+  }
   const amount = computeFee(tool, src.detail.subsidy_requested);
-  if (!amount) throw new InvoiceError('補助金申請額が分からないので、フィーを計算できません');
-  if (!src.vendor) throw new InvoiceError('取得元のベンダーが見つかりません');
-  const settings = await getInvoiceSettings();
-  const company = src.detail.company_name || src.row.applicant_name || '';
-  const detail = [company, roundLabel(src), tool.name || tool.code].filter(Boolean).join(' ');
-  const invoice = await issueInvoice({
-    kind: 'fee',
-    issuer: await selfIssuer(),
-    applicationId,
-    portalNo: no,
-    scheduleId: null,
-    transactionOn: src.row.granted_on ?? jstToday(),
-    input: {
-      bill_to_name: `${src.vendor.legal_name || src.vendor.name} 御中`,
-      bill_to_address: src.vendor.address ?? null,
-      issued_on: jstToday(),
-      items: [{ label: `${settings.item_label}（${detail}）`, amount }],
-      note: null,
-    },
-  });
-  return { status: 'created', invoice_no: invoice.invoice_no, total: invoice.total };
+  if (!amount) warnings.push('補助金申請額が分からないので、金額を入れてください');
+  return { amount: amount || null, toolName: tool.name || tool.code, warnings };
 }
 
-/** お客様への請求書（ポータルの IT ツールごとの小計）。発行元は取得元のベンダー */
-async function portalVendorInvoice(no: string, actor: Actor): Promise<DefaultInvoiceResult> {
-  void actor;
+/** フィーの請求書（紐付いていないポータル案件）。宛名は取得元のベンダー */
+async function portalFeeDraft(no: string): Promise<Draft> {
+  const src = await loadPortalSource(no);
+  const issuer = await selfIssuer();
+  const fee = await portalFee(src);
+  const warnings = [...fee.warnings];
+  if (!src.vendor) warnings.push('取得元のベンダーが分からないので、宛名を入れてください');
+  const company = src.detail?.company_name || src.row.applicant_name || '';
+  const detail = [company, roundLabel(src), fee.toolName].filter(Boolean).join(' ');
+  const transactionOn = src.row.granted_on ?? jstToday();
+  return {
+    issuer,
+    settingsHref: '/admin/settings#invoice',
+    billTo: src.vendor ? `${src.vendor.legal_name || src.vendor.name} 御中` : '',
+    address: src.vendor ? joinAddress(src.vendor.postal, src.vendor.address) : null,
+    items: [{ label: `${issuer.settings.item_label}（${detail}）`, amount: fee.amount }],
+    warnings,
+    preview: (input) => previewPdf(issuer, transactionOn, input),
+    issue: (input) => issueInvoice({ kind: 'fee', issuer, applicationId: null, portalNo: no, scheduleId: null, transactionOn, input }),
+  };
+}
+
+/** お客様への請求書（紐付いていないポータル案件）。発行元は取得元のベンダー */
+async function portalVendorDraft(no: string): Promise<Draft> {
   const src = await loadPortalSource(no);
   if (!src.vendor) throw new InvoiceError('取得元のベンダーが見つかりません');
+  const vendor = src.vendor;
+  const issuer = vendorIssuer(vendor);
   const items = itemsFromPortal(src.detail);
-  if (items.length === 0) throw new InvoiceError('ポータルのツールと金額がまだ読めていません');
+  const warnings = items.length === 0 ? ['ポータルのツールと金額がまだ読めていないので、品目と金額を入れてください'] : [];
   // 宛名はポータルの申請内容から（案件が無いので、一覧の申請者名で補う）
   const ctx = {
     app: { company_name: src.row.applicant_name, applicant_name: null, address: null, representative_name: null } as unknown as Application,
-    vendor: src.vendor,
+    vendor,
     detail: src.detail,
     items,
   } as VendorCaseContext;
   const party = clientParty(ctx);
-  const invoice = await issueInvoice({
-    kind: 'vendor_to_client',
-    issuer: vendorIssuer(src.vendor),
-    applicationId: null,
-    portalNo: no,
-    scheduleId: null,
-    transactionOn: jstToday(),
-    input: {
-      bill_to_name: `${party.company_name ?? ''} 御中`,
-      bill_to_address: [party.postal ? `〒${party.postal}` : null, party.address].filter(Boolean).join(' ') || null,
-      issued_on: jstToday(),
-      items,
-      note: null,
-    },
-  });
-  return { status: 'created', invoice_no: invoice.invoice_no, total: invoice.total };
+  return {
+    issuer,
+    settingsHref: `/admin/vendors?docs=${vendor.id}`,
+    billTo: party.company_name ? `${party.company_name} 御中` : '',
+    address: joinAddress(party.postal, party.address),
+    items,
+    warnings,
+    preview: (input) => previewPdf(issuer, input.issued_on, input),
+    issue: (input) =>
+      issueInvoice({ kind: 'vendor_to_client', issuer, applicationId: null, portalNo: no, scheduleId: null, transactionOn: input.issued_on, input }),
+  };
 }
 
 // ───────────── 案件（当システムの申請）から ─────────────
 
 /** Assemble → ベンダーのフィーの請求書（売上・請求の「請求書を作る」と同じ中身） */
-async function feeInvoice(applicationId: string, actor: Actor): Promise<DefaultInvoiceResult> {
+async function feeDraft(applicationId: string): Promise<Draft> {
   const supabase = createServiceRoleClient();
   const { data: s } = await supabase.from('billing_schedules').select('*').eq('application_id', applicationId).maybeSingle();
   const schedule = s as BillingSchedule | null;
   const { data: a } = await supabase
     .from('applications')
-    .select('company_name, applicant_name, address, round, portal_application_no, tool:tools(code, name), vendor:vendor_contacts(name, legal_name, address)')
+    .select(
+      'company_name, applicant_name, address, round, portal_application_no, tool:tools(code, name), vendor:vendor_contacts(name, legal_name, postal, address)',
+    )
     .eq('id', applicationId)
     .maybeSingle();
   const app = a as unknown as {
@@ -138,68 +203,137 @@ async function feeInvoice(applicationId: string, actor: Actor): Promise<DefaultI
     round: number | null;
     portal_application_no: string | null;
     tool: { code: string; name: string } | null;
-    vendor: { name: string; legal_name: string | null; address: string | null } | null;
+    vendor: { name: string; legal_name: string | null; postal: string | null; address: string | null } | null;
   } | null;
   if (!app) throw new InvoiceError('案件が見つかりません');
-  // 請求予定（金額あり）が無ければ、ポータルの補助金申請額 × ツールの率で作る
-  if (!schedule?.amount) {
-    if (app.portal_application_no) return portalFeeInvoice(app.portal_application_no, applicationId, actor);
-    throw new InvoiceError(schedule ? '請求予定の金額が入っていません（売上・請求で入れてください）' : '請求予定がまだありません（請求タイミングに達すると作られます）');
+  const issuer = await selfIssuer();
+  const warnings: string[] = [];
+
+  // 金額は請求予定の金額。無ければポータルの補助金申請額 × ツールの率
+  let amount = schedule?.amount ?? null;
+  let toolName = app.tool?.name ?? app.tool?.code ?? '';
+  let transactionOn = schedule?.occurred_on ?? jstToday();
+  if (!amount) {
+    if (app.portal_application_no) {
+      const src = await loadPortalSource(app.portal_application_no).catch(() => null);
+      if (src) {
+        const fee = await portalFee(src);
+        amount = fee.amount;
+        toolName = toolName || fee.toolName;
+        if (!schedule) transactionOn = src.row.granted_on ?? transactionOn;
+        warnings.push(...fee.warnings);
+      } else warnings.push('ポータル案件が見つからないので、金額を入れてください');
+    } else warnings.push('請求予定の金額もポータルの申請額も無いので、金額を入れてください');
   }
-  const settings = await getInvoiceSettings();
+
   const company = app.company_name || app.applicant_name || '';
   const vendorName = app.vendor ? app.vendor.legal_name || app.vendor.name : null;
-  const detail = [company, app.round != null ? `${app.round}次` : '', app.tool?.name ?? app.tool?.code ?? ''].filter(Boolean).join(' ');
-  const invoice = await createInvoice(
-    schedule.id,
-    {
-      // 宛先はふつう案件のベンダー。ベンダーが無いときはお客様
-      bill_to_name: `${vendorName ?? company} 御中`,
-      bill_to_address: (vendorName ? app.vendor?.address : app.address) ?? null,
-      issued_on: jstToday(),
-      items: [{ label: `${settings.item_label}（${detail}）`, amount: schedule.amount }],
-      note: null,
-    },
-    actor,
-  );
-  return { status: 'created', invoice_no: invoice.invoice_no, total: invoice.total };
+  const detail = [company, app.round != null ? `${app.round}次` : '', toolName].filter(Boolean).join(' ');
+  return {
+    issuer,
+    settingsHref: '/admin/settings#invoice',
+    // 宛先はふつう案件のベンダー。ベンダーが無いときはお客様
+    billTo: `${vendorName ?? company} 御中`,
+    address: vendorName ? joinAddress(app.vendor?.postal, app.vendor?.address) : app.address,
+    items: [{ label: `${issuer.settings.item_label}（${detail}）`, amount }],
+    warnings,
+    preview: (input) => (schedule ? previewFeeInvoicePdf(schedule.id, input) : previewPdf(issuer, transactionOn, input)),
+    issue: (input, actor) =>
+      schedule
+        ? createInvoice(schedule.id, input, actor)
+        : issueInvoice({ kind: 'fee', issuer, applicationId, portalNo: app.portal_application_no, scheduleId: null, transactionOn, input }),
+  };
 }
 
 /** ベンダー → お客様の請求書（案件の詳細の「請求書を作る」と同じ中身） */
-async function vendorInvoice(applicationId: string, actor: Actor): Promise<DefaultInvoiceResult> {
+async function vendorDraft(applicationId: string): Promise<Draft> {
   const ctx = await loadVendorCaseContext(applicationId);
-  if (!ctx.vendor) throw new InvoiceError('ベンダーが設定されていません');
-  if (ctx.items.length === 0) throw new InvoiceError('ポータルのツールと金額がまだ読めていません');
+  if (!ctx.vendor) throw new InvoiceError('案件にベンダーが設定されていません（案件の情報でベンダーを選んでください）');
   const party = clientParty(ctx);
-  const invoice = await createVendorInvoice(
-    applicationId,
-    {
-      bill_to_name: `${party.company_name ?? ''} 御中`,
-      bill_to_address: [party.postal ? `〒${party.postal}` : null, party.address].filter(Boolean).join(' ') || null,
+  return {
+    issuer: vendorIssuer(ctx.vendor),
+    settingsHref: `/admin/vendors?docs=${ctx.vendor.id}`,
+    billTo: party.company_name ? `${party.company_name} 御中` : '',
+    address: joinAddress(party.postal, party.address),
+    items: ctx.items,
+    warnings: ctx.items.length === 0 ? ['ポータルのツールと金額がまだ読めていないので、品目と金額を入れてください'] : [],
+    preview: (input) => previewVendorInvoice(applicationId, input),
+    issue: (input, actor) => createVendorInvoice(applicationId, input, actor),
+  };
+}
+
+// ───────────── 外から使う ─────────────
+
+/** 交付申請番号に紐付いた案件があれば、案件として扱う */
+async function resolve(target: InvoiceTarget): Promise<{ applicationId: string | null; portalNo: string | null }> {
+  const supabase = createServiceRoleClient();
+  if ('applicationId' in target) {
+    const { data } = await supabase.from('applications').select('portal_application_no').eq('id', target.applicationId).maybeSingle();
+    return { applicationId: target.applicationId, portalNo: (data?.portal_application_no as string | null) ?? null };
+  }
+  const { data: app } = await supabase.from('applications').select('id').eq('portal_application_no', target.portalNo).maybeSingle();
+  return { applicationId: (app?.id as string | undefined) ?? null, portalNo: target.portalNo };
+}
+
+async function buildDraft(t: { applicationId: string | null; portalNo: string | null }, kind: InvoiceKind): Promise<Draft> {
+  if (t.applicationId) return kind === 'fee' ? feeDraft(t.applicationId) : vendorDraft(t.applicationId);
+  if (!t.portalNo) throw new InvoiceError('案件が見つかりません');
+  return kind === 'fee' ? portalFeeDraft(t.portalNo) : portalVendorDraft(t.portalNo);
+}
+
+/** 画面で直すための下書き */
+export async function invoiceDraft(target: InvoiceTarget, kind: InvoiceKind): Promise<InvoiceDraftView> {
+  const t = await resolve(target);
+  const [draft, existing] = await Promise.all([buildDraft(t, kind), existingInvoice(kind, t)]);
+  return {
+    kind,
+    issuer_name: draft.issuer.settings.issuer_name,
+    missing_settings: missingSettings(draft.issuer.settings),
+    settings_label: draft.issuer.missingHint,
+    settings_href: draft.settingsHref,
+    amount_hint: amountHint(draft.issuer),
+    bill_to_name: draft.billTo,
+    bill_to_address: draft.address,
+    items: draft.items,
+    warnings: draft.warnings,
+    existing: existing ? { invoice_no: existing.invoice_no, total: existing.total } : null,
+  };
+}
+
+/** 画面で直した中身のプレビュー */
+export async function previewTargetInvoice(target: InvoiceTarget, kind: InvoiceKind, input: InvoiceInput): Promise<Buffer> {
+  return (await buildDraft(await resolve(target), kind)).preview(input);
+}
+
+/**
+ * 請求書を作る。
+ * - input あり: 画面で直した中身で作る（前に作ったものは無効にして作り直す）
+ * - input なし: ふだんの中身・今日の日付で作る。すでに作ってあれば作り直さない
+ */
+export async function issueTargetInvoice(
+  target: InvoiceTarget,
+  kind: InvoiceKind,
+  actor: Actor,
+  input?: InvoiceInput,
+): Promise<DefaultInvoiceResult> {
+  const t = await resolve(target);
+  if (!input) {
+    const existing = await existingInvoice(kind, t);
+    if (existing) return { status: 'exists', ...existing };
+  }
+  const draft = await buildDraft(t, kind);
+  if (!input) {
+    if (draft.warnings.length) throw new InvoiceError(`${draft.warnings[0]}（「1件ずつ確かめる」で作れます）`);
+    if (!draft.billTo.trim()) throw new InvoiceError('宛名が分かりません（「1件ずつ確かめる」で作れます）');
+    input = {
+      bill_to_name: draft.billTo,
+      bill_to_address: draft.address,
       issued_on: jstToday(),
-      items: ctx.items,
+      items: draft.items.map((i) => ({ label: i.label, amount: i.amount ?? 0 })),
       note: null,
-    },
-    actor,
-  );
-  return { status: 'created', invoice_no: invoice.invoice_no, total: invoice.total };
-}
-
-/** 案件一覧から（案件 ID） */
-export async function issueDefaultInvoice(applicationId: string, kind: InvoiceKind, actor: Actor): Promise<DefaultInvoiceResult> {
-  const supabase = createServiceRoleClient();
-  const { data } = await supabase.from('applications').select('portal_application_no').eq('id', applicationId).maybeSingle();
-  const existing = await existingInvoice(kind, { applicationId, portalNo: (data?.portal_application_no as string | null) ?? null });
-  if (existing) return { status: 'exists', ...existing };
-  return kind === 'fee' ? feeInvoice(applicationId, actor) : vendorInvoice(applicationId, actor);
-}
-
-/** ポータル案件の一覧から（交付申請番号）。紐付いた案件があれば、案件一覧と同じ作り方 */
-export async function issuePortalInvoice(no: string, kind: InvoiceKind, actor: Actor): Promise<DefaultInvoiceResult> {
-  const supabase = createServiceRoleClient();
-  const { data: app } = await supabase.from('applications').select('id').eq('portal_application_no', no).maybeSingle();
-  if (app) return issueDefaultInvoice(app.id as string, kind, actor);
-  const existing = await existingInvoice(kind, { portalNo: no });
-  if (existing) return { status: 'exists', ...existing };
-  return kind === 'fee' ? portalFeeInvoice(no, null, actor) : portalVendorInvoice(no, actor);
+    };
+  }
+  if (!input.bill_to_name.trim()) throw new InvoiceError('宛名を入れてください');
+  const invoice = await draft.issue(input, actor);
+  return { status: 'created', id: invoice.id, invoice_no: invoice.invoice_no, total: invoice.total };
 }

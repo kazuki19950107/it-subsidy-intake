@@ -29,6 +29,16 @@ export type InvoiceDialogProps = {
   amountHint: string;
   open: boolean;
   onClose: () => void;
+  /** POST の本文に足すもの（例: 請求書の種類） */
+  extraBody?: Record<string, unknown>;
+  /** 自動で埋められなかったところの知らせ */
+  warnings?: string[];
+  /** 作れたとき（指定が無ければ PDF を開いて閉じる） */
+  onCreated?: (result: { id: string; invoice_no: string; total: number }) => void;
+  /** 「とばす」ボタン（1件ずつ順に作るとき） */
+  onSkip?: () => void;
+  /** 題名の下に出す、何件目かなど */
+  progress?: string;
 };
 
 /** 請求書を作る（宛名・発行日・品目を確かめてから作る。プレビューもできる） */
@@ -44,6 +54,11 @@ export function InvoiceDialog({
   amountHint,
   open,
   onClose,
+  extraBody,
+  warnings = [],
+  onCreated,
+  onSkip,
+  progress,
 }: InvoiceDialogProps) {
   const router = useRouter();
   const [billTo, setBillTo] = useState(initial.billTo);
@@ -59,7 +74,8 @@ export function InvoiceDialog({
   const body = () => {
     const parsed = items.map((it) => ({ label: it.label, amount: Number(it.amount.replace(/[,\s円¥]/g, '')) }));
     if (parsed.some((it) => !Number.isInteger(it.amount) || it.amount < 0)) throw new Error('金額は数字で入れてください');
-    return { bill_to_name: billTo, bill_to_address: address || null, issued_on: issuedOn, items: parsed, note: note || null };
+    if (!billTo.trim()) throw new Error('宛名を入れてください');
+    return { ...extraBody, bill_to_name: billTo, bill_to_address: address || null, issued_on: issuedOn, items: parsed, note: note || null };
   };
 
   const preview = async () => {
@@ -99,6 +115,10 @@ export function InvoiceDialog({
       });
       const b = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(b.error ?? '請求書を作れませんでした');
+      if (onCreated) {
+        onCreated({ id: b.invoice.id, invoice_no: b.invoice_no ?? b.invoice.invoice_no, total: b.total ?? b.invoice.total });
+        return;
+      }
       window.open(`/api/admin/invoices/${b.invoice.id}/pdf`, '_blank');
       onClose();
       router.refresh();
@@ -114,6 +134,7 @@ export function InvoiceDialog({
       <DialogContent className="max-w-xl">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
+          {progress && <div className="text-xs text-mute">{progress}</div>}
           <DialogDescription>
             発行元: {issuerName}。
             {replacing ? `前に作った請求書（${replacing}）は無効になり、新しい番号で作り直します。` : '内容を確かめて「作る」を押すと、PDF ができます。'}
@@ -131,6 +152,13 @@ export function InvoiceDialog({
           </div>
         ) : (
           <div className="space-y-3">
+            {warnings.length > 0 && (
+              <ul className="rounded border border-accent/40 bg-accent/5 px-3 py-2 text-xs text-accent space-y-0.5">
+                {warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            )}
             <label className="text-xs text-mute space-y-1 block">
               <span>宛名</span>
               <input className={INPUT} value={billTo} onChange={(e) => setBillTo(e.target.value)} />
@@ -188,6 +216,11 @@ export function InvoiceDialog({
           <Button type="button" variant="ghost" onClick={onClose} disabled={!!busy}>
             やめる
           </Button>
+          {onSkip && (
+            <Button type="button" variant="ghost" onClick={onSkip} disabled={!!busy}>
+              この案件はとばす
+            </Button>
+          )}
           {missingSettings.length === 0 && (
             <>
               <Button type="button" variant="outline" onClick={preview} disabled={!!busy}>
