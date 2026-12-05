@@ -10,6 +10,7 @@ const schema = z.object({
   issuer_address: text(500),
   issuer_tel: text(50),
   issuer_email: text(200),
+  issuer_representative: text(100),
   registration_no: z
     .string()
     .max(30)

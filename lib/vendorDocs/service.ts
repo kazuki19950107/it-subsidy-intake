@@ -28,6 +28,7 @@ export function vendorSettings(v: VendorContact): InvoiceSettings & { representa
     issuer_address: v.address ?? '',
     issuer_tel: v.phone ?? '',
     issuer_email: v.email ?? '',
+    issuer_representative: v.representative_name ?? '',
     registration_no: v.registration_no ?? '',
     bank_info: v.bank_info ?? '',
     tax_mode: 'exclusive',

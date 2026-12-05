@@ -76,7 +76,7 @@ export function VendorDocSettingsDialog({ vendor, onClose }: { vendor: VendorWit
           <Field label="正式な会社名" hint={`空ならベンダー名（${vendor.name}）`}>
             <input className={INPUT} value={f.legal_name} onChange={(e) => set({ legal_name: e.target.value })} />
           </Field>
-          <Field label="代表者（契約書に載る）">
+          <Field label="代表者（契約書・請求書に載る）">
             <input className={INPUT} value={f.representative_name} onChange={(e) => set({ representative_name: e.target.value })} />
           </Field>
           <Field label="郵便番号">

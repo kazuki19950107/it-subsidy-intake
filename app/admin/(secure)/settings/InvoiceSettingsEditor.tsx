@@ -56,7 +56,7 @@ export function InvoiceSettingsEditor({ initial }: { initial: InvoiceSettings })
       <div>
         <h2 className="text-lg font-bold text-ink">請求書</h2>
         <p className="text-sm text-mute">
-          「売上・請求」で作る請求書（PDF）に載せる内容です。インボイス（適格請求書）に必要な、請求元の名前・登録番号を入れてください。
+          「売上・請求」やポータル案件の一覧で作るフィーの請求書（PDF）に載せる内容です。インボイスの登録をしていれば、登録番号も入れてください。
         </p>
         {missing.length > 0 && (
           <p className="text-sm text-accent mt-1">まだ入っていない項目: {missing.join('・')}（入れるまで請求書は作れません）</p>
@@ -67,7 +67,7 @@ export function InvoiceSettingsEditor({ initial }: { initial: InvoiceSettings })
         <Field label="請求元の会社名">
           <input className={INPUT} value={s.issuer_name} onChange={(e) => set({ issuer_name: e.target.value })} placeholder="例: 株式会社AzCreate" />
         </Field>
-        <Field label="インボイスの登録番号" hint="T と 13桁の数字（例: T1234567890123）">
+        <Field label="インボイスの登録番号（登録していなければ空のまま）" hint="T と 13桁の数字。空なら請求書に登録番号の行は出ません">
           <input className={INPUT} value={s.registration_no} onChange={(e) => set({ registration_no: e.target.value })} placeholder="T1234567890123" />
         </Field>
         <Field label="郵便番号">
@@ -75,6 +75,14 @@ export function InvoiceSettingsEditor({ initial }: { initial: InvoiceSettings })
         </Field>
         <Field label="住所">
           <input className={INPUT} value={s.issuer_address} onChange={(e) => set({ issuer_address: e.target.value })} />
+        </Field>
+        <Field label="代表者（なくてもよい）" hint="請求書の住所の下に出ます">
+          <input
+            className={INPUT}
+            value={s.issuer_representative}
+            onChange={(e) => set({ issuer_representative: e.target.value })}
+            placeholder="例: 代表取締役 山田 太郎"
+          />
         </Field>
         <Field label="電話番号">
           <input className={INPUT} value={s.issuer_tel} onChange={(e) => set({ issuer_tel: e.target.value })} />

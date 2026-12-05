@@ -33,7 +33,8 @@ describe('請求書', () => {
     expect(isValidRegistrationNo('T1234567890123')).toBe(true);
     expect(isValidRegistrationNo('T 1234-5678-90123')).toBe(true);
     expect(isValidRegistrationNo('1234567890123')).toBe(false);
-    expect(missingSettings(DEFAULT_INVOICE_SETTINGS)).toEqual(['請求元の会社名', '請求元の住所', 'インボイスの登録番号', '振込先']);
+    expect(missingSettings(DEFAULT_INVOICE_SETTINGS)).toEqual(['請求元の会社名', '請求元の住所', '振込先']);
+    expect(missingSettings({ ...DEFAULT_INVOICE_SETTINGS, registration_no: 'T123' })).toContain('インボイスの登録番号（T＋13桁の形）');
   });
   it('HTML に必要な項目が入り、文字はエスケープされる', () => {
     const html = invoicePdfHtml({
@@ -55,9 +56,17 @@ describe('請求書', () => {
     expect(html).toContain('INV-202611-001');
     expect(html).toContain('登録番号: T1234567890123');
     expect(html).toContain('¥110,000');
-    expect(html).toContain('10%対象（税抜）');
-    expect(html).toContain('取引年月日: 2026年11月1日');
+    expect(html).toContain('小計（税抜）');
+    expect(html).toContain('2026年11月1日');
     expect(html).toContain('申請支援 &lt;報酬&gt;');
-    expect(html).toContain('○○銀行<br>普通 1234567');
+    expect(html).toContain('<td class="k">金融機関</td><td>○○銀行</td>');
+    expect(html).toContain('<td class="k">口座情報</td><td>普通 1234567</td>');
+    // 登録番号が空なら行を出さない
+    const noReg = invoicePdfHtml({
+      invoice_no: 'X', issued_on: '2026-11-12', due_on: '2026-12-31', transaction_on: '2026-11-01', bill_to_name: 'A 御中', bill_to_address: null,
+      items: [{ label: 'a', amount: 1 }], subtotal: 1, tax: 0, total: 1, tax_rate: 0.1, tax_mode: 'exclusive',
+      issuer: { ...DEFAULT_INVOICE_SETTINGS, issuer_name: 'B', bank_info: 'x' }, note: null,
+    });
+    expect(noReg).not.toContain('登録番号');
   });
 });

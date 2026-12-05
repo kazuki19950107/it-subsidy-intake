@@ -9,6 +9,9 @@ export type InvoiceSettings = {
   issuer_address: string;
   issuer_tel: string;
   issuer_email: string;
+  /** 代表者（例: 代表取締役 山田 太郎）。空なら載せない */
+  issuer_representative: string;
+  /** インボイスの登録番号。登録していなければ空（請求書に載せない） */
   registration_no: string;
   bank_info: string;
   tax_mode: TaxMode;
@@ -26,6 +29,7 @@ export const DEFAULT_INVOICE_SETTINGS: InvoiceSettings = {
   issuer_address: '',
   issuer_tel: '',
   issuer_email: '',
+  issuer_representative: '',
   registration_no: '',
   bank_info: '',
   tax_mode: 'exclusive',
@@ -82,8 +86,8 @@ export function missingSettings(s: InvoiceSettings): string[] {
   const out: string[] = [];
   if (!s.issuer_name.trim()) out.push('請求元の会社名');
   if (!s.issuer_address.trim()) out.push('請求元の住所');
-  if (!s.registration_no.trim()) out.push('インボイスの登録番号');
-  else if (!isValidRegistrationNo(s.registration_no)) out.push('インボイスの登録番号（T＋13桁の形）');
+  // 登録番号は、インボイスの登録をしていなければ空でよい（入れたときだけ形を確かめる）
+  if (s.registration_no.trim() && !isValidRegistrationNo(s.registration_no)) out.push('インボイスの登録番号（T＋13桁の形）');
   if (!s.bank_info.trim()) out.push('振込先');
   return out;
 }
@@ -123,81 +127,120 @@ export type InvoiceDoc = {
   note: string | null;
 };
 
-/** 請求書の HTML（A4 縦・1 枚） */
+/** 振込先の文を「金融機関」「口座情報」に分ける（1 行目が金融機関、残りが口座情報） */
+export function splitBankInfo(bank: string): Array<{ k: string; v: string }> {
+  const ls = bank
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (ls.length === 0) return [];
+  if (ls.length === 1) return [{ k: '振込先', v: ls[0] }];
+  return [
+    { k: '金融機関', v: ls[0] },
+    { k: '口座情報', v: ls.slice(1).join('　') },
+  ];
+}
+
+/** 請求書の HTML（A4 縦・1 枚）。見た目は、ふだん受け取っている請求書の形に合わせる */
 export function invoicePdfHtml(doc: InvoiceDoc): string {
   const i = doc.issuer;
   const ratePct = Math.round(doc.tax_rate * 100);
   const regNo = i.registration_no.replace(/[\s-]/g, '');
+  const unitLabel = doc.tax_mode === 'inclusive' ? '税込' : '税抜';
+  const tx = jpDate(doc.transaction_on);
   const rows = doc.items
     .map(
-      (it) => `<tr><td>${esc(it.label)}</td><td class="num">1</td><td class="num">${yen(it.amount)}</td><td class="num">${yen(it.amount)}</td></tr>`,
+      (it) =>
+        `<tr><td class="c">${tx}</td><td>${esc(it.label)}</td><td class="c">1</td><td class="num">${yen(it.amount)}</td><td class="num">${yen(it.amount)}</td></tr>`,
     )
     .join('');
-  const empty = Array.from({ length: Math.max(0, 5 - doc.items.length) })
-    .map(() => '<tr class="blank"><td>&nbsp;</td><td></td><td></td><td></td></tr>')
+  const empty = Array.from({ length: Math.max(0, 13 - doc.items.length) })
+    .map(() => '<tr class="blank"><td></td><td></td><td></td><td></td><td></td></tr>')
     .join('');
-  const modeNote = doc.tax_mode === 'inclusive' ? '（単価は税込）' : '';
+  const bank = splitBankInfo(i.bank_info);
+  const notes = (doc.note ?? '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => `<div>${/^[※＊*]/.test(l) ? '' : '※'}${esc(l)}</div>`)
+    .join('');
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700&display=block" rel="stylesheet">
 <style>
-  @page { size: A4; margin: 18mm 16mm; }
+  @page { size: A4; margin: 16mm 14mm; }
   * { box-sizing: border-box; }
-  body { font-family: 'Noto Sans JP', 'Yu Gothic', 'Meiryo', sans-serif; font-size: 10pt; line-height: 1.6; color: #18181b; margin: 0; }
-  h1 { font-size: 22pt; letter-spacing: 0.5em; text-align: center; margin: 0 0 18px; font-weight: 700; }
-  .meta { text-align: right; font-size: 9pt; color: #3f3f46; }
-  .top { display: flex; justify-content: space-between; gap: 24px; margin-top: 14px; }
-  .to { flex: 1; }
-  .to .name { font-size: 14pt; font-weight: 700; border-bottom: 1.5px solid #18181b; padding-bottom: 4px; display: inline-block; min-width: 70%; }
-  .to .addr { font-size: 9pt; color: #52525b; margin-top: 4px; }
-  .from { width: 44%; font-size: 9pt; }
-  .from .name { font-size: 11pt; font-weight: 700; }
-  .lead { margin: 18px 0 8px; }
-  .total { display: flex; align-items: baseline; gap: 16px; border: 1.5px solid #18181b; padding: 10px 16px; width: 62%; }
-  .total .k { font-size: 10pt; }
-  .total .v { font-size: 18pt; font-weight: 700; margin-left: auto; }
-  .due { margin-top: 6px; font-size: 9.5pt; }
-  table { width: 100%; border-collapse: collapse; margin-top: 18px; }
-  th { background: #f4f4f5; font-weight: 700; font-size: 9pt; border: 1px solid #a1a1aa; padding: 6px 8px; }
-  td { border: 1px solid #a1a1aa; padding: 7px 8px; }
-  td.num, th.num { text-align: right; white-space: nowrap; }
-  tr.blank td { height: 28px; }
-  .sum { width: 46%; margin-left: auto; margin-top: 0; }
-  .sum td { border-top: none; }
-  .sum td:first-child { background: #f4f4f5; width: 55%; }
-  .sum tr.grand td { font-weight: 700; font-size: 11pt; }
-  .box { margin-top: 18px; border: 1px solid #a1a1aa; padding: 8px 12px; font-size: 9.5pt; }
-  .box .k { font-weight: 700; margin-bottom: 2px; }
-  .small { font-size: 8.5pt; color: #52525b; margin-top: 10px; }
+  body { font-family: 'Noto Sans JP', 'Yu Gothic', 'Meiryo', sans-serif; font-size: 9pt; line-height: 1.6; color: #18181b; margin: 0; }
+  .bar { border-top: 5px solid #111; }
+  h1 { font-size: 17pt; letter-spacing: 0.6em; text-align: center; margin: 14px 0 18px; font-weight: 700; padding-left: 0.6em; }
+  .top { display: flex; justify-content: space-between; gap: 24px; }
+  .to { width: 50%; }
+  .to .name { font-size: 11.5pt; font-weight: 700; padding-left: 4%; }
+  .to .addr { font-size: 8pt; color: #52525b; padding-left: 4%; margin-top: 2px; }
+  .lead { font-size: 7.5pt; color: #52525b; margin-top: 34px; }
+  .total { display: flex; align-items: baseline; border-bottom: 3px solid #111; padding: 8px 0 6px; margin-top: 6px; }
+  .total .k { font-weight: 700; font-size: 9.5pt; width: 45%; }
+  .total .v { font-size: 14pt; font-weight: 700; }
+  .from { width: 44%; font-size: 8pt; color: #3f3f46; }
+  .meta { display: grid; grid-template-columns: auto 1fr; gap: 2px 18px; justify-content: end; font-size: 7.5pt; margin-left: auto; width: max-content; }
+  .meta .k { font-weight: 700; color: #18181b; }
+  .from .name { font-size: 11pt; font-weight: 700; color: #18181b; margin: 18px 0 8px; }
+  table.items { width: 100%; border-collapse: collapse; margin-top: 30px; font-size: 8pt; }
+  table.items th { background: #555; color: #fff; font-weight: 700; font-size: 7.5pt; padding: 5px 6px; border-right: 1px dashed #ddd; border-bottom: 2px solid #111; }
+  table.items td { padding: 3px 6px; height: 19px; border-right: 1px dashed #bbb; border-bottom: 1px dashed #bbb; }
+  table.items th:last-child, table.items td:last-child { border-right: none; }
+  table.items tbody tr:nth-child(even) td { background: #f2f2f2; }
+  table.items tbody tr:last-child td { border-bottom: 2px solid #111; }
+  td.num { text-align: right; white-space: nowrap; }
+  td.c { text-align: center; white-space: nowrap; }
+  table.sum { width: 31%; margin-left: auto; border-collapse: collapse; font-size: 7.5pt; margin-top: 2px; }
+  table.sum td { padding: 5px 6px; border-bottom: 1px dashed #bbb; }
+  table.sum td:first-child { text-align: center; color: #3f3f46; border-right: 1px dashed #bbb; }
+  table.sum tr.grand td { font-weight: 700; font-size: 8.5pt; color: #18181b; border-bottom: 2px solid #111; }
+  .box { margin-top: 26px; border-bottom: 2px solid #111; font-size: 8pt; }
+  .box .head { background: #555; color: #fff; font-weight: 700; font-size: 7.5pt; padding: 4px 8px; border-top: 2px solid #111; }
+  .box table { width: 100%; border-collapse: collapse; }
+  .box table td { padding: 4px 8px; border-bottom: 1px dashed #bbb; }
+  .box table tr:last-child td { border-bottom: none; }
+  .box table td.k { width: 18%; text-align: center; border-right: 1px dashed #bbb; }
+  .box .notes { padding: 4px 2px 40px; font-size: 7pt; color: #3f3f46; }
 </style></head><body>
-<div class="meta">請求書番号: ${esc(doc.invoice_no)}<br>発行日: ${jpDate(doc.issued_on)}</div>
+<div class="bar"></div>
 <h1>請求書</h1>
 <div class="top">
   <div class="to">
     <div class="name">${esc(doc.bill_to_name)}</div>
     ${doc.bill_to_address ? `<div class="addr">${lines(doc.bill_to_address)}</div>` : ''}
+    <div class="lead">下記の通り、ご請求申し上げます。</div>
+    <div class="total"><span class="k">ご請求金額（税込）:</span><span class="v">${yen(doc.total)}-</span></div>
   </div>
   <div class="from">
+    <div class="meta">
+      <span class="k">請求書番号 :</span><span>${esc(doc.invoice_no)}</span>
+      <span class="k">請求日 :</span><span>${jpDate(doc.issued_on)}</span>
+      <span class="k">お支払期限 :</span><span>${jpDate(doc.due_on)}</span>
+    </div>
     <div class="name">${esc(i.issuer_name)}</div>
-    ${i.issuer_postal ? `〒${esc(i.issuer_postal)}<br>` : ''}${lines(i.issuer_address)}
+    ${i.issuer_postal ? `〒${esc(i.issuer_postal)} ` : ''}${lines(i.issuer_address)}
+    ${i.issuer_representative ? `<br>${esc(i.issuer_representative)}` : ''}
     ${i.issuer_tel ? `<br>TEL ${esc(i.issuer_tel)}` : ''}${i.issuer_email ? `<br>${esc(i.issuer_email)}` : ''}
     ${regNo ? `<br>登録番号: ${esc(regNo)}` : ''}
   </div>
 </div>
-<div class="lead">下記のとおりご請求申し上げます。</div>
-<div class="total"><span class="k">ご請求金額（税込）</span><span class="v">${yen(doc.total)}</span></div>
-<div class="due">お支払期限: ${jpDate(doc.due_on)}</div>
-<table>
-  <thead><tr><th>品目${modeNote}</th><th class="num" style="width:12%">数量</th><th class="num" style="width:20%">単価</th><th class="num" style="width:20%">金額</th></tr></thead>
+<table class="items">
+  <thead><tr><th style="width:15%">取引日</th><th>品目・内容</th><th style="width:7%">数量</th><th style="width:14%">単価（${unitLabel}）</th><th style="width:14%">金額（${unitLabel}）</th></tr></thead>
   <tbody>${rows}${empty}</tbody>
 </table>
 <table class="sum">
-  <tr><td>${ratePct}%対象（税抜）</td><td class="num">${yen(doc.subtotal)}</td></tr>
+  <tr><td>小計（${unitLabel}）</td><td class="num">${yen(doc.tax_mode === 'inclusive' ? doc.total : doc.subtotal)}</td></tr>
   <tr><td>消費税（${ratePct}%）</td><td class="num">${yen(doc.tax)}</td></tr>
-  <tr class="grand"><td>合計（税込）</td><td class="num">${yen(doc.total)}</td></tr>
+  <tr class="grand"><td>合計金額（税込）</td><td class="num">${yen(doc.total)}</td></tr>
 </table>
-${i.bank_info ? `<div class="box"><div class="k">お振込先</div>${lines(i.bank_info)}</div>` : ''}
-${doc.note ? `<div class="box"><div class="k">備考</div>${lines(doc.note)}</div>` : ''}
-<div class="small">取引年月日: ${jpDate(doc.transaction_on)}</div>
+${
+  bank.length
+    ? `<div class="box"><div class="head">お振込先</div><table>${bank.map((b) => `<tr><td class="k">${esc(b.k)}</td><td>${esc(b.v)}</td></tr>`).join('')}</table></div>`
+    : ''
+}
+<div class="box"><div class="head">備考</div><div class="notes">${notes}</div></div>
 </body></html>`;
 }
