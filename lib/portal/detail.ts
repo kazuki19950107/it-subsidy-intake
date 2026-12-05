@@ -150,20 +150,27 @@ function basicText(lines: string[]): string | null {
   return t || null;
 }
 
-/** ツール名から、ツールマスタ（BU・LU など）の該当を探す。名前・頭文字のどちらかが含まれていれば一致 */
-export function matchToolMaster<T extends { id: string; code: string; name: string }>(
-  portalTools: PortalTool[],
-  masters: T[],
-): T | null {
-  const norm = (s: string) => s.replace(/[\s　]/g, '').toLowerCase();
+/**
+ * ツール名から、ツールマスタ（BU・LU など）の候補を探す。ポータルのツールを順に見て、最初に当たったツールの候補を全部返す。
+ * 同じツールでプランだけ違うもの（BU と LU はどちらも BUGROCKS）は、候補が 2 つ以上になる
+ */
+export function matchToolMasters<T extends { id: string; code: string; name: string }>(portalTools: PortalTool[], masters: T[]): T[] {
+  const norm = (s: string) => s.normalize('NFKC').replace(/[\s　]/g, '').toLowerCase();
   for (const t of portalTools) {
+    if (!t?.name) continue;
     const n = norm(t.name);
-    const hit = masters.find((m) => {
+    const hits = masters.filter((m) => {
       const name = norm(m.name);
       // 頭文字（2〜3文字）だけの名前は誤一致しやすいので、名前が4文字以上のときだけ名前で照合する
       return name.length >= 4 && (n.includes(name) || name.includes(n));
     });
-    if (hit) return hit;
+    if (hits.length) return hits;
   }
-  return null;
+  return [];
+}
+
+/** ツールマスタの該当（候補が 1 つに決まるときだけ。BU か LU か決まらないときは null） */
+export function matchToolMaster<T extends { id: string; code: string; name: string }>(portalTools: PortalTool[], masters: T[]): T | null {
+  const hits = matchToolMasters(portalTools, masters);
+  return hits.length === 1 ? hits[0] : null;
 }

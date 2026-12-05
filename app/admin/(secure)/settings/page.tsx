@@ -56,6 +56,8 @@ export default async function SettingsPage() {
     },
     { key: 'fee_rate', label: '率（%）', type: 'number', step: 0.1, scale: 100, width: '80px' },
     { key: 'fee_fixed', label: '定額（円）', type: 'number', width: '110px' },
+    { key: 'maker_payout', label: 'メーカーへ払う額（円）', type: 'number', width: '110px' },
+    { key: 'agent_payout', label: '申請会社へ払う額（円）', type: 'number', width: '110px' },
     {
       key: 'billing_timing',
       label: '請求タイミング',

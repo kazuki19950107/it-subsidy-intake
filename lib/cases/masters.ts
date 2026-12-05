@@ -20,6 +20,8 @@ export const MASTER_SCHEMAS = {
     fee_method: z.enum(['rate', 'fixed']),
     fee_rate: z.number().min(0).max(1).nullable().optional(),
     fee_fixed: z.number().int().min(0).nullable().optional(),
+    maker_payout: z.number().int().min(0).nullable().optional(),
+    agent_payout: z.number().int().min(0).nullable().optional(),
     billing_timing: z.enum(BILLING_TIMINGS),
     sort_order: z.number().int().optional(),
     active: z.boolean().optional(),

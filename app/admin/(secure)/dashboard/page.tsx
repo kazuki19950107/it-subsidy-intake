@@ -29,7 +29,7 @@ type DashboardRow = Application & {
   billing_schedules: Array<BillingRef> | BillingRef | null;
   vendor: Pick<VendorContact, 'id' | 'name' | 'active'> | null;
   stage: Pick<Stage, 'id' | 'name' | 'color' | 'sort_order'> | null;
-  tool: { id: string; code: string } | null;
+  tool: { id: string; code: string; maker_payout: number | null; agent_payout: number | null } | null;
   staff: { id: string; name: string } | null;
   case_checks: Array<{ check_item_def_id: string; due_on: string | null; done_at: string | null }>;
 };
@@ -60,7 +60,7 @@ function grantPaidOn(r: DashboardRow, grantedByNo: Map<string, string>): string 
 /** 入金のようす（交付申請番号ごとの記録。ベンダー → Assemble は「売上・請求」の入金日でも済みにする） */
 function paymentsOf(r: DashboardRow, payByNo: Map<string, CasePaymentRow>): CasePayments {
   const no = r.portal_application_no ?? null;
-  const p = toCasePayments(no, no ? payByNo.get(no) : null, r.agent_company ?? null);
+  const p = toCasePayments(no, no ? payByNo.get(no) : null, r.agent_company ?? null, { tool: r.tool, locked: true });
   if (!p.vendor_to_assemble) p.vendor_to_assemble = billingOf(r)?.paid_on ?? null;
   return p;
 }
@@ -172,7 +172,7 @@ export default async function DashboardPage({
     supabase
       .from('applications')
       .select(
-        '*, documents(doc_type, needs_staff_review), vendor:vendor_contacts(id, name, active), stage:stages(id, name, color, sort_order), tool:tools(id, code), staff:accounts(id, name), case_checks(check_item_def_id, due_on, done_at), contracts(kind, status), line_groups(kind, active), invoices(kind, voided_at, invoice_no, created_at), billing_schedules(id, invoice_issued_on, paid_on)',
+        '*, documents(doc_type, needs_staff_review), vendor:vendor_contacts(id, name, active), stage:stages(id, name, color, sort_order), tool:tools(id, code, maker_payout, agent_payout), staff:accounts(id, name), case_checks(check_item_def_id, due_on, done_at), contracts(kind, status), line_groups(kind, active), invoices(kind, voided_at, invoice_no, created_at), billing_schedules(id, invoice_issued_on, paid_on)',
       )
       .order('updated_at', { ascending: false }),
     supabase.from('vendor_contacts').select('id, name, active').order('name', { ascending: true }),

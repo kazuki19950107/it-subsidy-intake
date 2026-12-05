@@ -13,14 +13,30 @@ const schema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
 });
 
+// プラン（BU・LU など）を選ぶ。紐付いていないポータル案件だけ（紐付いた案件は案件のツールで決まる）
+const planSchema = z.object({ tool_id: z.string().uuid().nullable() });
+
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ no: string }> }) {
   const no = normalizeApplicationNo(decodeURIComponent((await params).no));
   if (!no) return NextResponse.json({ error: '交付申請番号がありません' }, { status: 400 });
-  const parsed = schema.safeParse(await req.json().catch(() => ({})));
+  const body = await req.json().catch(() => ({}));
+  const supabase = createServiceRoleClient();
+
+  const plan = planSchema.safeParse(body);
+  if (plan.success) {
+    const { data: linked } = await supabase.from('applications').select('id').eq('portal_application_no', no).maybeSingle();
+    if (linked) return NextResponse.json({ error: '紐付いた案件のプランは、案件の詳細の「ツール」で直してください' }, { status: 400 });
+    const { error } = await supabase
+      .from('case_payments')
+      .upsert({ application_no: no, tool_id: plan.data.tool_id, updated_at: new Date().toISOString() }, { onConflict: 'application_no' });
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ ok: true });
+  }
+
+  const parsed = schema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: '入力内容に誤りがあります' }, { status: 400 });
   const { key, date } = parsed.data;
   const def = PAYMENTS[key];
-  const supabase = createServiceRoleClient();
 
   const { data: prevRow } = await supabase.from('case_payments').select(def.column).eq('application_no', no).maybeSingle();
   const prev = ((prevRow as Record<string, string | null> | null) ?? {})[def.column] ?? null;

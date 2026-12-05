@@ -1,4 +1,5 @@
 import { listPortalCases } from '@/lib/portal/queries';
+import { createServiceRoleClient } from '@/lib/supabase/server';
 import { latestRunsByVendor, listSyncableVendors } from '@/lib/portal/sync';
 import { PortalCasesClient } from './PortalCasesClient';
 import { PortalSyncAlert } from '@/components/admin/PortalSyncAlert';
@@ -7,10 +8,11 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 export default async function PortalPage() {
-  const [cases, vendors, runs] = await Promise.all([
+  const [cases, vendors, runs, { data: toolRows }] = await Promise.all([
     listPortalCases(),
     listSyncableVendors(),
     latestRunsByVendor(),
+    createServiceRoleClient().from('tools').select('id, code').eq('active', true).order('sort_order'),
   ]);
   const yearCounts = new Map<string, number>();
   for (const c of cases) {
@@ -38,6 +40,7 @@ export default async function PortalPage() {
 
       <PortalCasesClient
         cases={cases}
+        planOptions={(toolRows ?? []) as Array<{ id: string; code: string }>}
         vendors={vendors.map((v) => ({
           id: v.id,
           name: v.name,

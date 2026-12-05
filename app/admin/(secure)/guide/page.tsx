@@ -327,7 +327,8 @@ export default async function GuidePage() {
                   <th className="py-1.5 pr-3 font-normal">ツール</th>
                   <th className="py-1.5 pr-3 font-normal">計算方法</th>
                   <th className="py-1.5 pr-3 font-normal">請求タイミング</th>
-                  <th className="py-1.5 font-normal text-right">例: 補助金 1,000,000円のとき</th>
+                  <th className="py-1.5 pr-3 font-normal text-right">例: 補助金 1,000,000円のとき</th>
+                  <th className="py-1.5 font-normal text-right">Assemble が払う額（メーカー・申請会社）</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-rule/50">
@@ -339,7 +340,11 @@ export default async function GuidePage() {
                     </td>
                     <td className="py-1.5 pr-3">{feeLabel(t)}</td>
                     <td className="py-1.5 pr-3">{BILLING_TIMING_LABELS[t.billing_timing]}</td>
-                    <td className="py-1.5 text-right tabular-nums">{(computeFee(t, 1_000_000) ?? 0).toLocaleString()}円</td>
+                    <td className="py-1.5 pr-3 text-right tabular-nums">{(computeFee(t, 1_000_000) ?? 0).toLocaleString()}円</td>
+                    <td className="py-1.5 text-right tabular-nums">
+                      {t.maker_payout != null ? `${Number(t.maker_payout).toLocaleString()}円` : '－'}・
+                      {t.agent_payout != null ? `${Number(t.agent_payout).toLocaleString()}円` : '－'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -635,6 +640,13 @@ export default async function GuidePage() {
             <li>ベ→A: ベンダー → Assemble（フィー）。紐付いた案件では、売上・請求の入金日にも入ります</li>
             <li>A→申: Assemble → 申請会社（申請を手伝う会社）。相手は案件の詳細の「申請会社」に入れます</li>
             <li>A→メ: Assemble → メーカー</li>
+          </ul>
+          <p>
+            欄のいちばん上は<strong>プラン</strong>（ツールの頭文字。BU・LU など）です。A→申・A→メには、プランごとに Assemble が払う額（設定の「ツール」の「メーカーへ払う額」「申請会社へ払う額」）が出ます。フィーの請求書の金額も、プランの率で計算します。
+          </p>
+          <ul className="list-disc pl-5 space-y-0.5 text-xs">
+            <li>紐付いた案件は、案件のツールがプランになります（直すときは案件の詳細の「ツール」）。</li>
+            <li>紐付いていない案件は、ポータルのツール名で決まればそれを使います。同じツールでプランだけ違うとき（BU と LU はどちらも BUGROCKS）は決まらないので、赤い「BU/LU?」から選んでください。</li>
           </ul>
           <p>
             左のチェックで案件を選ぶと、上に「請求書を作る」のボタンが出ます。<strong>フィーの請求書（Assemble → ベンダー）</strong>と<strong>お客様への請求書（ベンダー → お客様）</strong>を、選んだ件数ぶん 1 枚ずつ作れます。できた請求書は「入金・請求書」の欄から開けます。

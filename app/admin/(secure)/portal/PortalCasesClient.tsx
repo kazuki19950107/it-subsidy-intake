@@ -84,9 +84,12 @@ function activeOf(sel: string[], opts: MultiSelectOption[]): string[] {
 export function PortalCasesClient({
   cases,
   vendors,
+  planOptions = [],
 }: {
   cases: PortalCaseWithVendor[];
   vendors: VendorSummary[];
+  /** 選べるプラン（有効なツールの頭文字） */
+  planOptions?: Array<{ id: string; code: string }>;
 }) {
   // 検索・絞り込みはこのブラウザに保存し、次に開いたときも同じ条件で表示する
   const [q, setQ] = useSavedState('portal.q', '');
@@ -424,7 +427,7 @@ export function PortalCasesClient({
                         {c.granted_on ? <span className="text-ok">{formatJpDate(c.granted_on)}</span> : <span className="text-mute">-</span>}
                       </TableCell>
                       <TableCell>
-                        <PaymentCell payments={c.payments} />
+                        <PaymentCell payments={c.payments} planOptions={planOptions} planCandidates={c.plan_candidates} />
                         <InvoiceLinks invoices={c.invoices} />
                       </TableCell>
                       <TableCell className="text-sm">

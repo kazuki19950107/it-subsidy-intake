@@ -3,7 +3,8 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { jstToday, type Actor } from '@/lib/cases/service';
 import { computeFee } from '@/lib/cases/fee';
 import { detailFromRaw } from '@/lib/portal/applyDetail';
-import { matchToolMaster, type PortalDetail } from '@/lib/portal/detail';
+import { type PortalDetail } from '@/lib/portal/detail';
+import { resolvePlan } from '@/lib/cases/plan';
 import { itemsFromPortal } from '@/lib/vendorDocs/template';
 import {
   clientParty,
@@ -115,19 +116,41 @@ function roundLabel(src: PortalSource): string {
   return src.detail?.round != null ? `${src.detail.round}次` : (src.row.round ?? '');
 }
 
-/** ポータルの補助金申請額 × ツールの率。分からないときは理由を warnings に入れる */
-async function portalFee(src: PortalSource): Promise<{ amount: number | null; toolName: string; warnings: string[] }> {
-  const warnings: string[] = [];
-  if (!src.detail) return { amount: null, toolName: '', warnings: ['ポータルの詳細（ツール・金額）がまだ読めていないので、金額を入れてください'] };
+/**
+ * ポータルの補助金申請額 × プラン（ツールマスタ）の率。分からないときは理由を warnings に入れる。
+ * プランは、紐付いた案件のツール → 一覧で選んだプラン → ポータルのツール名で 1 つに決まるもの、の順に決める
+ */
+async function portalFee(src: PortalSource, appToolId: string | null = null): Promise<{ amount: number | null; toolName: string; warnings: string[] }> {
   const supabase = createServiceRoleClient();
-  const { data: toolRows } = await supabase.from('tools').select('*').eq('active', true).order('sort_order');
-  const tool = matchToolMaster(src.detail.tools, (toolRows ?? []) as Tool[]);
+  const [{ data: toolRows }, { data: pay }] = await Promise.all([
+    supabase.from('tools').select('*').order('sort_order'),
+    supabase.from('case_payments').select('tool_id').eq('application_no', src.row.application_no).maybeSingle(),
+  ]);
+  const plan = resolvePlan({
+    appToolId,
+    chosenToolId: (pay?.tool_id as string | null | undefined) ?? null,
+    portalTools: src.detail?.tools,
+    masters: (toolRows ?? []) as Tool[],
+  });
+  const tool = plan.tool;
   if (!tool) {
-    warnings.push('ツールがツールマスタに無いので、金額を入れてください（設定の「ツール」に足すと自動で計算できます）');
-    return { amount: null, toolName: src.detail.tools[0]?.name ?? '', warnings };
+    if (!src.detail) return { amount: null, toolName: '', warnings: ['ポータルの詳細（ツール・金額）がまだ読めていないので、金額を入れてください'] };
+    if (plan.ambiguous.length > 1) {
+      const codes = plan.ambiguous.map((t) => t.code).join('・');
+      return {
+        amount: null,
+        toolName: plan.ambiguous[0].name,
+        warnings: [`プラン（${codes}）が決まっていないので、金額を入れてください（一覧の「入金」の欄でプランを選ぶと自動で計算できます）`],
+      };
+    }
+    return {
+      amount: null,
+      toolName: src.detail.tools[0]?.name ?? '',
+      warnings: ['ツールがツールマスタに無いので、金額を入れてください（設定の「ツール」に足すと自動で計算できます）'],
+    };
   }
-  const amount = computeFee(tool, src.detail.subsidy_requested);
-  if (!amount) warnings.push('補助金申請額が分からないので、金額を入れてください');
+  const amount = computeFee(tool, src.detail?.subsidy_requested);
+  const warnings = amount ? [] : ['補助金申請額が分からないので、金額を入れてください'];
   return { amount: amount || null, toolName: tool.name || tool.code, warnings };
 }
 
@@ -192,7 +215,7 @@ async function feeDraft(applicationId: string): Promise<Draft> {
   const { data: a } = await supabase
     .from('applications')
     .select(
-      'company_name, applicant_name, address, round, portal_application_no, tool:tools(code, name), vendor:vendor_contacts(name, legal_name, postal, address)',
+      'company_name, applicant_name, address, round, portal_application_no, tool_id, tool:tools(code, name), vendor:vendor_contacts(name, legal_name, postal, address)',
     )
     .eq('id', applicationId)
     .maybeSingle();
@@ -202,6 +225,7 @@ async function feeDraft(applicationId: string): Promise<Draft> {
     address: string | null;
     round: number | null;
     portal_application_no: string | null;
+    tool_id: string | null;
     tool: { code: string; name: string } | null;
     vendor: { name: string; legal_name: string | null; postal: string | null; address: string | null } | null;
   } | null;
@@ -217,7 +241,7 @@ async function feeDraft(applicationId: string): Promise<Draft> {
     if (app.portal_application_no) {
       const src = await loadPortalSource(app.portal_application_no).catch(() => null);
       if (src) {
-        const fee = await portalFee(src);
+        const fee = await portalFee(src, app.tool_id);
         amount = fee.amount;
         toolName = toolName || fee.toolName;
         if (!schedule) transactionOn = src.row.granted_on ?? transactionOn;

@@ -96,6 +96,10 @@ export interface Tool {
   fee_rate: number | string | null;
   fee_fixed: number | null;
   billing_timing: 'contract_signed' | 'applied' | 'adopted' | 'grant_decided' | 'subsidy_paid';
+  /** Assemble がメーカーへ払う額（円） */
+  maker_payout: number | string | null;
+  /** Assemble が申請会社へ払う額（円） */
+  agent_payout: number | string | null;
   sort_order: number;
   active: boolean;
 }

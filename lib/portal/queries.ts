@@ -5,6 +5,7 @@ import { namesLikelyMatch } from './match';
 import { matchToolMaster, type PortalTool } from './detail';
 import { mergeToolNameVariants } from './toolNames';
 import { CASE_PAYMENT_COLUMNS, toCasePayments, type CasePaymentRow, type CasePayments } from '@/lib/cases/payments';
+import { resolvePlan } from '@/lib/cases/plan';
 
 export type PortalCaseWithVendor = PortalCase & {
   vendor_name: string;
@@ -22,8 +23,10 @@ export type PortalCaseWithVendor = PortalCase & {
   application: Pick<Application, 'id' | 'company_name' | 'applicant_name' | 'status'> | null;
   /** 交付済になった日（取得元が複数あれば早いほう） */
   granted_on: string | null;
-  /** 入金のようす（交付申請番号ごとの記録） */
+  /** 入金のようす（交付申請番号ごとの記録）とプラン・払う額 */
   payments: CasePayments;
+  /** プランが決まっていないときの候補（例: BUGROCKS → BU・LU） */
+  plan_candidates: string[];
   /** 作ってある請求書（無効にしたものは除く・種類ごとに新しいもの） */
   invoices: { fee: { id: string; invoice_no: string } | null; vendor: { id: string; invoice_no: string } | null };
 };
@@ -106,8 +109,10 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
   );
   // 交付申請番号でまとめる。複数ベンダーで取得できた案件は最後に見た方の内容を採用し、取得元は全部残す
   const byNo = new Map<string, PortalCaseWithVendor>();
+  const ptoolsByNo = new Map<string, PortalTool[]>();
   for (const row of (cases ?? []) as unknown as ListRow[]) {
     const c = toCase(row);
+    if (Array.isArray(row.ptools) && row.ptools.length && !ptoolsByNo.has(c.application_no)) ptoolsByNo.set(c.application_no, row.ptools as PortalTool[]);
     const vName = vendorName.get(c.vendor_contact_id) ?? '不明';
     const existing = byNo.get(c.application_no);
     const a = appByNo.get(c.application_no) ?? null;
@@ -146,6 +151,7 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
         : null,
       granted_on: c.granted_on ?? null,
       payments: toCasePayments(c.application_no, payByNo.get(c.application_no), a?.agent_company ?? null),
+      plan_candidates: [],
       invoices: {
         fee: pickInvoice(invRows, 'fee', c.application_no, a?.id ?? null),
         vendor: pickInvoice(invRows, 'vendor_to_client', c.application_no, a?.id ?? null),
@@ -153,6 +159,14 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
     });
   }
   const list = Array.from(byNo.values());
+  // プラン（BU・LU など）と、Assemble が払う額
+  for (const c of list) {
+    const a = appByNo.get(c.application_no) ?? null;
+    const pay = payByNo.get(c.application_no);
+    const plan = resolvePlan({ appToolId: a?.tool_id, chosenToolId: pay?.tool_id, portalTools: ptoolsByNo.get(c.application_no), masters });
+    c.payments = toCasePayments(c.application_no, pay, a?.agent_company ?? null, { tool: plan.tool, locked: plan.locked });
+    c.plan_candidates = plan.ambiguous.map((t) => t.code);
+  }
   mergeToolNameVariants(list);
   return list;
 }

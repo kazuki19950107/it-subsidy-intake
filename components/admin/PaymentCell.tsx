@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { PAYMENTS, PAYMENT_KEYS, type CasePayments, type PaymentKey } from '@/lib/cases/payments';
+import { PAYMENTS, PAYMENT_KEYS, shortYen, type CasePayments, type PaymentKey } from '@/lib/cases/payments';
 
 function today(): string {
   return new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
@@ -50,7 +50,10 @@ function PaymentChip({ k, payments }: { k: PaymentKey; payments: CasePayments })
     }
   };
 
-  const who = k === 'assemble_to_agent' && payments.agentCompany ? `${def.label}（${payments.agentCompany}）` : def.label;
+  const amount = payments.payouts?.[k];
+  const who =
+    (k === 'assemble_to_agent' && payments.agentCompany ? `${def.label}（${payments.agentCompany}）` : def.label) +
+    (amount != null ? ` ${amount.toLocaleString()}円` : '');
   const title = !no
     ? `${who}: 交付申請番号がまだ無いので入れられません`
     : value
@@ -77,6 +80,7 @@ function PaymentChip({ k, payments }: { k: PaymentKey; payments: CasePayments })
         }`}
       >
         <span className="inline-block w-9">{def.short}</span>
+        {amount != null && <span className="tabular-nums mr-1 text-ink">{shortYen(amount)}</span>}
         {value ? <span className="tabular-nums">✓ {value.slice(5).replace('-', '/')}</span> : !no ? '－' : 'まだ'}
       </button>
       {open && (
@@ -116,13 +120,81 @@ function PaymentChip({ k, payments }: { k: PaymentKey; payments: CasePayments })
   );
 }
 
-/** 一覧の「入金」の欄（4 つのお金の流れ） */
-export function PaymentCell({ payments }: { payments: CasePayments }) {
+/** プラン（BU・LU など）。紐付いた案件は表示だけ、紐付いていない案件は選べる */
+function PlanPicker({ payments, options, candidates }: { payments: CasePayments; options: Array<{ id: string; code: string }>; candidates: string[] }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const no = payments.applicationNo;
+  if (payments.planLocked && payments.plan) {
+    return (
+      <div className="text-[11px] text-mute" title="紐付いた案件のツールで決まります（案件の詳細で直せます）">
+        プラン <span className="font-semibold text-ink">{payments.plan.code}</span>
+      </div>
+    );
+  }
+  if (!no || options.length === 0) return null;
+  const save = async (toolId: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const res = await fetch(`/api/admin/payments/${encodeURIComponent(no)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool_id: toolId || null }),
+      });
+      const b = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(b.error ?? '保存できませんでした');
+      router.refresh();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const undecided = !payments.plan && candidates.length > 1;
   return (
-    <div className="grid grid-cols-2 gap-0.5 min-w-[170px]">
-      {PAYMENT_KEYS.map((k) => (
-        <PaymentChip key={k} k={k} payments={payments} />
-      ))}
+    <div className="flex items-center gap-1 text-[11px]">
+      <span className={undecided ? 'text-accent' : 'text-mute'}>プラン</span>
+      <select
+        aria-label="プラン"
+        disabled={busy}
+        value={payments.plan?.id ?? ''}
+        onChange={(e) => save(e.target.value)}
+        className={`h-6 rounded border px-1 text-[11px] bg-white ${undecided ? 'border-accent text-accent' : 'border-rule text-ink'}`}
+        title={undecided ? `${candidates.join('・')} のどれか選んでください（払う額とフィーが変わります）` : 'プラン（払う額とフィーが変わります）'}
+      >
+        <option value="">{undecided ? `${candidates.join('/')}?` : '－'}</option>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.code}
+          </option>
+        ))}
+      </select>
+      {err && <span className="text-accent">{err}</span>}
+    </div>
+  );
+}
+
+/** 一覧の「入金」の欄（プランと、4 つのお金の流れ） */
+export function PaymentCell({
+  payments,
+  planOptions = [],
+  planCandidates = [],
+}: {
+  payments: CasePayments;
+  /** 選べるプラン（ポータル案件の一覧で渡す） */
+  planOptions?: Array<{ id: string; code: string }>;
+  planCandidates?: string[];
+}) {
+  return (
+    <div className="space-y-0.5 min-w-[170px]">
+      <PlanPicker payments={payments} options={planOptions} candidates={planCandidates} />
+      <div className="grid grid-cols-2 gap-0.5">
+        {PAYMENT_KEYS.map((k) => (
+          <PaymentChip key={k} k={k} payments={payments} />
+        ))}
+      </div>
     </div>
   );
 }
