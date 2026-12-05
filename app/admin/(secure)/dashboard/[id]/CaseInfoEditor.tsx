@@ -22,6 +22,7 @@ const TEXT_FIELDS = [
   ['phone', '電話番号'],
   ['email', 'メール'],
   ['referrer', '紹介元'],
+  ['agent_company', '申請会社（申請を手伝う会社）'],
 ] as const;
 type TextKey = (typeof TEXT_FIELDS)[number][0];
 

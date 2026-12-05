@@ -74,6 +74,12 @@ export interface Application {
   round: number | null;
   staff_account_id: string | null;
   referrer: string | null;
+  /** 申請を手伝う会社（Assemble が支払う相手） */
+  agent_company: string | null;
+  /** 入金日: お客様 → ベンダー / Assemble → 申請会社 / Assemble → メーカー（ベンダー → Assemble は billing_schedules.paid_on） */
+  client_paid_vendor_on: string | null;
+  assemble_paid_agent_on: string | null;
+  assemble_paid_maker_on: string | null;
   stage_id: string | null;
   subsidy_amount: number | null;
   fee_estimated: number | null;

@@ -625,6 +625,24 @@ export default async function GuidePage() {
           <li>請求のタイミングを待たずに請求したいときは、案件の詳細の「請求」で「請求予定を手で作る」を押します（金額と発生日を入れる。手で作った金額は自動の計算で上書きされません）。</li>
           <li>ポータルより先に採択や交付決定が分かったときは、案件の詳細の「節目の日付」に日付を入れて保存してください。</li>
         </ul>
+        <div className="rounded-md border border-rule p-3 space-y-2 text-sm">
+          <div className="font-semibold text-ink">案件一覧で、入金と請求書をまとめて見る</div>
+          <p>
+            <L href="/admin/dashboard">案件一覧</L> の「入金」の欄に、お金の流れが 4 つ並びます。押すと入金日を入れられます（直す・「まだ」に戻すこともできます）。
+          </p>
+          <ul className="list-disc pl-5 space-y-0.5 text-xs">
+            <li>客→ベ: お客様 → ベンダー</li>
+            <li>ベ→A: ベンダー → Assemble（フィー）。売上・請求の入金日と同じものです。請求予定ができるまでは「－」です</li>
+            <li>A→申: Assemble → 申請会社（申請を手伝う会社）。相手は案件の詳細の「申請会社」に入れます</li>
+            <li>A→メ: Assemble → メーカー</li>
+          </ul>
+          <p>
+            左のチェックで案件を選ぶと、上に「請求書を作る」のボタンが出ます。<strong>フィーの請求書（Assemble → ベンダー）</strong>と<strong>お客様への請求書（ベンダー → お客様）</strong>を、選んだ件数ぶん 1 枚ずつ、今日の日付でまとめて作れます。中身は 1 件ずつ作るときと同じです。すでに作ってある案件は作り直しません。作れなかった案件は、理由（例: ポータルのツールと金額がまだ読めていない）が出ます。
+          </p>
+          <p>
+            「ポータル」の欄の下には、<strong>交付済になった日</strong>が緑で出ます（案件の「補助金の入金日」。無ければ、ポータルが交付済になった日）。見出しの「交付済」で並べ替えられます。
+          </p>
+        </div>
         <More title="くわしく: 節目ごとに自動で起きること">
           <ol className="relative border-l-2 border-teal-light ml-2 space-y-3">
             {MILESTONES.map((m) => {
@@ -661,6 +679,7 @@ export default async function GuidePage() {
             { time: '随時', what: '書類提出の通知が来たら、担当者確認が必要な書類と照合結果を見る', href: '/admin/dashboard?status=submitted', link: '送信済みの案件' },
             { time: '週1回', what: '「未紐付け」のグループと「送れなかった通知」がないか確認', href: '/admin/line', link: 'LINE' },
             { time: '請求のたび', what: 'フィーの請求書を作って送り、入金されたら入金日を入れる', href: '/admin/billing', link: '売上・請求' },
+            { time: '入金のたび', what: '案件一覧の「入金」の欄で、4 つのお金の流れ（客→ベ・ベ→A・A→申・A→メ）の入金日を入れる。請求書は案件を選んでまとめて作れる', href: '/admin/dashboard', link: '案件一覧' },
           ].map((x) => (
             <div key={x.what} className="flex gap-3 rounded-md border border-rule p-3">
               <span className="shrink-0 rounded bg-ink text-white text-[11px] font-semibold px-2 py-0.5 h-fit">{x.time}</span>

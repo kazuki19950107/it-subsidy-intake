@@ -44,6 +44,7 @@ const TRACKED: Record<string, string> = {
   round: '回次',
   staff_account_id: '社内担当',
   referrer: '紹介元',
+  agent_company: '申請会社',
   subsidy_amount: '補助金額',
   portal_application_no: '申請番号',
   vendor_contact_id: 'ベンダー',
@@ -80,6 +81,7 @@ const adminPatchSchema = z.object({
   round: nullableInt,
   staff_account_id: nullableUuid,
   referrer: nullableText(200),
+  agent_company: nullableText(200),
   subsidy_amount: nullableInt,
   stage_id: z.string().uuid().optional(),
   milestones: z

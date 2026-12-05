@@ -24,8 +24,8 @@ type DashboardRow = Application & {
   documents: Array<{ doc_type: DocType; needs_staff_review: boolean | null }>;
   contracts: Array<{ kind: string | null; status: string }>;
   line_groups: Array<{ kind: string; active: boolean }>;
-  invoices: Array<{ kind: string; voided_at: string | null }>;
-  billing_schedules: Array<{ invoice_issued_on: string | null; paid_on: string | null }> | { invoice_issued_on: string | null; paid_on: string | null } | null;
+  invoices: Array<{ kind: string; voided_at: string | null; invoice_no: string; created_at: string }>;
+  billing_schedules: Array<BillingRef> | BillingRef | null;
   vendor: Pick<VendorContact, 'id' | 'name' | 'active'> | null;
   stage: Pick<Stage, 'id' | 'name' | 'color' | 'sort_order'> | null;
   tool: { id: string; code: string } | null;
@@ -33,7 +33,35 @@ type DashboardRow = Application & {
   case_checks: Array<{ check_item_def_id: string; due_on: string | null; done_at: string | null }>;
 };
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type BillingRef = { id: string; invoice_issued_on: string | null; paid_on: string | null };
+
+function billingOf(r: DashboardRow): BillingRef | null {
+  return (Array.isArray(r.billing_schedules) ? r.billing_schedules[0] : r.billing_schedules) ?? null;
+}
+
+/** 日本時間の YYYY-MM-DD */
+function jstDay(iso: string | null): string | null {
+  return iso ? new Date(new Date(iso).getTime() + 9 * 3600_000).toISOString().slice(0, 10) : null;
+}
+
+/**
+ * 交付済（補助金の入金）になった日。案件の「補助金の入金日」があればそれ。
+ * 無ければ、ポータルの今の状態が「交付済」のときの状態の更新日
+ */
+function grantPaidOn(r: DashboardRow): string | null {
+  return jstDay(r.subsidy_paid_at) ?? (/交付済/.test(r.portal_status ?? '') ? r.portal_status_updated_on : null);
+}
+
+/** 作ってある請求書の番号（種類ごとに新しいもの・無効にしたものは除く） */
+function invoiceNos(r: DashboardRow): { fee: string | null; vendor: string | null } {
+  const live = (r.invoices ?? []).filter((i) => !i.voided_at).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return {
+    fee: live.find((i) => i.kind === 'fee')?.invoice_no ?? null,
+    vendor: live.find((i) => i.kind === 'vendor_to_client')?.invoice_no ?? null,
+  };
+}
+
+const UUID_RE =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 import { DASHBOARD_SORTS as SORT_OPTIONS } from '@/lib/cases/constants';
 
 function matchesQuery(r: DashboardRow, q: string): boolean {
@@ -53,6 +81,7 @@ function matchesQuery(r: DashboardRow, q: string): boolean {
     r.corporate_number,
     r.staff?.name,
     r.referrer,
+    r.agent_company,
   ]
     .filter(Boolean)
     .some((f) => String(f).toLowerCase().includes(needle));
@@ -69,7 +98,7 @@ function nextFor(
     if (c.some((x) => x.status === 'viewed')) return 'viewed' as const;
     return c.length ? ('sent' as const) : ('none' as const);
   };
-  const bs = Array.isArray(r.billing_schedules) ? r.billing_schedules[0] : r.billing_schedules;
+  const bs = billingOf(r);
   const na = nextAction({
     infoFilled: !!(r.company_name && r.representative_name && r.address),
     consent: pick('consent'),
@@ -130,7 +159,7 @@ export default async function DashboardPage({
     supabase
       .from('applications')
       .select(
-        '*, documents(doc_type, needs_staff_review), vendor:vendor_contacts(id, name, active), stage:stages(id, name, color, sort_order), tool:tools(id, code), staff:accounts(id, name), case_checks(check_item_def_id, due_on, done_at), contracts(kind, status), line_groups(kind, active), invoices(kind, voided_at), billing_schedules(invoice_issued_on, paid_on)',
+        '*, documents(doc_type, needs_staff_review), vendor:vendor_contacts(id, name, active), stage:stages(id, name, color, sort_order), tool:tools(id, code), staff:accounts(id, name), case_checks(check_item_def_id, due_on, done_at), contracts(kind, status), line_groups(kind, active), invoices(kind, voided_at, invoice_no, created_at), billing_schedules(id, invoice_issued_on, paid_on)',
       )
       .order('updated_at', { ascending: false }),
     supabase.from('vendor_contacts').select('id, name, active').order('name', { ascending: true }),
@@ -175,6 +204,16 @@ export default async function DashboardPage({
       _nextDue: nextDue(r),
       _openChecks: openChecks,
       _next: nextFor(r, stages),
+      _payments: {
+        client_to_vendor: r.client_paid_vendor_on ?? null,
+        vendor_to_assemble: billingOf(r)?.paid_on ?? null,
+        assemble_to_agent: r.assemble_paid_agent_on ?? null,
+        assemble_to_maker: r.assemble_paid_maker_on ?? null,
+        scheduleId: billingOf(r)?.id ?? null,
+        agentCompany: r.agent_company ?? null,
+      },
+      _grantPaidOn: grantPaidOn(r),
+      _invoices: invoiceNos(r),
     };
   });
 

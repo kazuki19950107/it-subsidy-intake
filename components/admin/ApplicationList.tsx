@@ -1,8 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { PaymentCell, paidCount } from '@/components/admin/PaymentCell';
+import { BulkInvoiceBar } from '@/components/admin/BulkInvoiceBar';
+import type { CasePayments } from '@/lib/cases/payments';
 import { Building2, StickyNote } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -24,7 +27,17 @@ export type ApplicationWithProgress = Application & {
   _openChecks?: number;
   /** 次にやること（フェーズ・だれが） */
   _next?: { label: string; who: 'staff' | 'customer' | 'auto'; phase: number } | null;
+  /** 入金のようす（4 つのお金の流れ） */
+  _payments?: CasePayments;
+  /** 交付済（補助金の入金）になった日 YYYY-MM-DD */
+  _grantPaidOn?: string | null;
+  /** 作ってある請求書の番号（無効にしたものは除く） */
+  _invoices?: { fee: string | null; vendor: string | null };
 };
+
+function slashDate(d: string): string {
+  return d.replace(/-/g, '/');
+}
 
 const CIRCLED = ['', '①', '②', '③', '④', '⑤', '✓'];
 
@@ -111,6 +124,8 @@ const COLUMNS: SortColumns<ApplicationWithProgress> = {
   tool: (a) => a._toolCode ?? null,
   staff: (a) => a._staffName ?? null,
   portal: (a) => a.portal_status ?? null,
+  granted: (a) => a._grantPaidOn ?? null,
+  paid: (a) => paidCount(a._payments),
   due: (a) => a._nextDue ?? null,
   form: (a) => a._progress,
   updated: (a) => a.updated_at,
@@ -123,11 +138,13 @@ const COLUMN_LABELS: Record<string, string> = {
   tool: 'ツール',
   staff: '担当',
   portal: 'ポータル',
+  granted: '交付済の日',
+  paid: '入金の済んだ数',
   due: '次の期限',
   form: 'フォームの進み具合',
   updated: '更新日',
 };
-const FIRST_DIR: Partial<Record<string, SortDir>> = { round: 'desc', form: 'desc', updated: 'desc' };
+const FIRST_DIR: Partial<Record<string, SortDir>> = { round: 'desc', form: 'desc', updated: 'desc', granted: 'desc' };
 /** ?sort= で開いたときの並び（使い方ページのリンクなど） */
 const URL_SORTS: Record<string, SortState> = {
   due: { key: 'due', dir: 'asc' },
@@ -151,6 +168,18 @@ export function ApplicationList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlSort]);
   const head = (key: string, label: string) => <SortButton label={label} sortKey={key} sort={sort} onSort={toggle} />;
+  // 請求書をまとめて作るために選んだ案件（絞り込みで見えなくなったものは外す）
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const visibleIds = useMemo(() => new Set(applications.map((a) => a.id)), [applications]);
+  const selected = applications.filter((a) => picked.has(a.id)).map((a) => ({ id: a.id, name: a.company_name || a.applicant_name || '（未入力）' }));
+  const allPicked = applications.length > 0 && applications.every((a) => picked.has(a.id));
+  const togglePick = (id: string) =>
+    setPicked((prev) => {
+      const next = new Set(Array.from(prev).filter((x) => visibleIds.has(x)));
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   if (applications.length === 0) {
     return (
       <div className="text-center py-16 text-mute">
@@ -162,9 +191,21 @@ export function ApplicationList({
     <>
       {/* Desktop: テーブル */}
       <div className="hidden md:block">
+        <div className="p-3 pb-0 empty:hidden">
+          <BulkInvoiceBar selected={selected} onClear={() => setPicked(new Set())} />
+        </div>
         <Table>
           <TableHeader>
             <TableRow>
+              <TableHead className="w-8">
+                <input
+                  type="checkbox"
+                  aria-label="表示している案件を全部選ぶ"
+                  title="表示している案件を全部選ぶ（請求書をまとめて作るとき）"
+                  checked={allPicked}
+                  onChange={() => setPicked(allPicked ? new Set() : new Set(applications.map((a) => a.id)))}
+                />
+              </TableHead>
               <TableHead>{head('stage', '段階')}</TableHead>
               <TableHead>{head('next', '次にやること')}</TableHead>
               <TableHead>{head('company', '会社・申請者')}</TableHead>
@@ -174,7 +215,12 @@ export function ApplicationList({
                 {head('tool', 'ツール')}
               </TableHead>
               <TableHead>{head('staff', '担当')}</TableHead>
-              <TableHead>{head('portal', 'ポータル')}</TableHead>
+              <TableHead>
+                {head('portal', 'ポータル')}
+                <span className="mx-1 text-rule">・</span>
+                {head('granted', '交付済')}
+              </TableHead>
+              <TableHead>{head('paid', '入金')}</TableHead>
               <TableHead className="w-[150px]">{head('form', 'フォーム')}</TableHead>
               <TableHead>{head('updated', '更新')}</TableHead>
             </TableRow>
@@ -188,7 +234,7 @@ export function ApplicationList({
                   className="cursor-pointer"
                   onClick={(e) => {
                     // 行のどこを押しても案件の詳細へ（Ctrl/⌘ や中ボタンなら新しいタブ）
-                    if ((e.target as HTMLElement).closest('a,button')) return;
+                    if ((e.target as HTMLElement).closest('a,button,input,label,[data-no-row-click]')) return;
                     const url = `/admin/dashboard/${a.id}`;
                     if (e.metaKey || e.ctrlKey) window.open(url, '_blank');
                     else router.push(url);
@@ -197,6 +243,14 @@ export function ApplicationList({
                     if (e.button === 1) window.open(`/admin/dashboard/${a.id}`, '_blank');
                   }}
                 >
+                  <TableCell data-no-row-click>
+                    <input
+                      type="checkbox"
+                      aria-label={`${a.company_name || a.applicant_name || '案件'}を選ぶ`}
+                      checked={picked.has(a.id)}
+                      onChange={() => togglePick(a.id)}
+                    />
+                  </TableCell>
                   <TableCell>
                     <StageBadge stage={a._stage} />
                   </TableCell>
@@ -244,6 +298,17 @@ export function ApplicationList({
                       <span className="text-xs text-mute font-mono">{a.portal_application_no}</span>
                     ) : (
                       <span className="text-mute text-xs">-</span>
+                    )}
+                    {a._grantPaidOn && (
+                      <div className="text-[11px] text-ok whitespace-nowrap tabular-nums">交付済 {slashDate(a._grantPaidOn)}</div>
+                    )}
+                  </TableCell>
+                  <TableCell data-no-row-click className="cursor-default">
+                    {a._payments ? <PaymentCell applicationId={a.id} payments={a._payments} /> : null}
+                    {a._invoices && (a._invoices.fee || a._invoices.vendor) && (
+                      <div className="text-[10px] text-mute mt-0.5 whitespace-nowrap">
+                        請求書: {[a._invoices.vendor ? 'お客様あて✓' : null, a._invoices.fee ? 'フィー✓' : null].filter(Boolean).join('・')}
+                      </div>
                     )}
                   </TableCell>
                   <TableCell>
@@ -340,6 +405,7 @@ export function ApplicationList({
                     <Badge variant={portalVariant(a.portal_status)}>{a.portal_status}</Badge>
                   </div>
                 )}
+                {a._grantPaidOn && <div className="mt-1 text-xs text-ok">交付済 {slashDate(a._grantPaidOn)}</div>}
 
                 <div className="mt-2 space-y-1">
                   <ProgressBar percent={a._progress} size="sm" showPercent={false} />
