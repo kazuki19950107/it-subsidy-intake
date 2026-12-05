@@ -68,6 +68,15 @@ function statusVariant(s: string | null): 'default' | 'muted' | 'success' | 'war
   return 'default';
 }
 
+/** 検索の欄で交付済の日を探せるように、いろいろな書き方にする（2026-12-02・2026/12/02・2026年12月2日・12月2日・12/02） */
+function grantedSearchTexts(d: string | null): string[] {
+  if (!d) return [];
+  const [y, m, day] = d.split('-');
+  const mm = String(Number(m));
+  const dd = String(Number(day));
+  return [d, `${y}/${m}/${day}`, `${y}/${mm}/${dd}`, `${y}年${mm}月${dd}日`, `${mm}月${dd}日`, `${m}/${day}`, `${mm}/${dd}`];
+}
+
 function activeOf(sel: string[], opts: MultiSelectOption[]): string[] {
   return Array.isArray(sel) ? sel.filter((v) => opts.some((o) => o.value === v)) : [];
 }
@@ -88,6 +97,9 @@ export function PortalCasesClient({
   const [tools, setTools] = useSavedState<string[]>('portal.tools', []);
   const [vendorIds, setVendorIds] = useSavedState<string[]>('portal.vendors', []);
   const [linkedOnly, setLinkedOnly] = useSavedState('portal.linkedOnly', false);
+  // 交付済の日の範囲（YYYY-MM-DD。空ならその側は絞らない）
+  const [grantedFrom, setGrantedFrom] = useSavedState('portal.grantedFrom', '');
+  const [grantedTo, setGrantedTo] = useSavedState('portal.grantedTo', '');
 
   const yearOptions = useMemo(() => optionsOf(cases.map((c) => [c.fiscal_year]), (a, b) => b.localeCompare(a)), [cases]);
   const roundOptions = useMemo(
@@ -116,7 +128,7 @@ export function PortalCasesClient({
   const fTools = useMemo(() => activeOf(tools, toolOptions), [tools, toolOptions]);
   const fVendors = useMemo(() => activeOf(vendorIds, vendorOptions), [vendorIds, vendorOptions]);
   const anyFilter =
-    !!q || linkedOnly || fYears.length + fRounds.length + fStatuses.length + fTools.length + fVendors.length > 0;
+    !!q || linkedOnly || !!grantedFrom || !!grantedTo || fYears.length + fRounds.length + fStatuses.length + fTools.length + fVendors.length > 0;
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -131,6 +143,11 @@ export function PortalCasesClient({
         if (!hit) return false;
       }
       if (linkedOnly && !c.application) return false;
+      if (grantedFrom || grantedTo) {
+        if (!c.granted_on) return false;
+        if (grantedFrom && c.granted_on < grantedFrom) return false;
+        if (grantedTo && c.granted_on > grantedTo) return false;
+      }
       if (!needle) return true;
       return [
         c.application_no,
@@ -144,11 +161,12 @@ export function PortalCasesClient({
         ...c.tool_names,
         c.application?.company_name,
         c.application?.applicant_name,
+        ...grantedSearchTexts(c.granted_on),
       ]
         .filter(Boolean)
         .some((f) => String(f).toLowerCase().includes(needle));
     });
-  }, [cases, q, linkedOnly, fYears, fRounds, fStatuses, fTools, fVendors]);
+  }, [cases, q, linkedOnly, grantedFrom, grantedTo, fYears, fRounds, fStatuses, fTools, fVendors]);
   const { sorted, sort, toggle } = useTableSort('portal', filtered, COLUMNS, { firstDir: { updated: 'desc', year: 'desc', granted: 'desc' } });
   // 請求書をまとめて作るために選んだ案件（交付申請番号）。絞り込みで見えないものは対象にしない
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -235,7 +253,7 @@ export function PortalCasesClient({
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="申請番号・申請者名・都道府県・担当事業者・ツール名で検索"
+            placeholder="申請番号・申請者名・都道府県・担当事業者・ツール名・交付済の日（例: 12/02）で検索"
             className="pl-9 pr-9"
             aria-label="ポータル案件を検索"
           />
@@ -272,6 +290,37 @@ export function PortalCasesClient({
           />
           紐づき済みのみ
         </label>
+        <div className="flex items-center gap-1 text-sm text-charcoal whitespace-nowrap">
+          <span className="text-xs text-mute">交付済の日</span>
+          <input
+            type="date"
+            value={grantedFrom}
+            onChange={(e) => setGrantedFrom(e.target.value)}
+            className="h-9 rounded-md border border-rule bg-white px-2 text-sm"
+            aria-label="交付済の日（この日から）"
+          />
+          <span className="text-mute">〜</span>
+          <input
+            type="date"
+            value={grantedTo}
+            onChange={(e) => setGrantedTo(e.target.value)}
+            className="h-9 rounded-md border border-rule bg-white px-2 text-sm"
+            aria-label="交付済の日（この日まで）"
+          />
+          {(grantedFrom || grantedTo) && (
+            <button
+              type="button"
+              onClick={() => {
+                setGrantedFrom('');
+                setGrantedTo('');
+              }}
+              className="p-1 rounded text-mute hover:text-ink"
+              aria-label="交付済の日の絞り込みをはずす"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </div>
       {anyFilter && (
         <div className="text-xs text-mute flex items-center gap-2">
@@ -288,6 +337,8 @@ export function PortalCasesClient({
               setTools([]);
               setVendorIds([]);
               setLinkedOnly(false);
+              setGrantedFrom('');
+              setGrantedTo('');
             }}
             className="text-teal hover:underline"
           >
