@@ -15,6 +15,7 @@ import { getDocRules } from '@/lib/docRules/settings';
 import { requiredDocsFor } from '@/lib/docRules/defaults';
 import type { Application, CheckItemDef, DocType, Stage, VendorContact } from '@/lib/supabase/types';
 import { nextAction, stageReached } from '@/lib/cases/nextAction';
+import { CASE_PAYMENT_COLUMNS, toCasePayments, type CasePaymentRow, type CasePayments } from '@/lib/cases/payments';
 
 // 静的プリレンダーされると admin_memo 編集や新規発行が反映されないため毎回SSR。
 export const dynamic = 'force-dynamic';
@@ -45,11 +46,23 @@ function jstDay(iso: string | null): string | null {
 }
 
 /**
- * 交付済（補助金の入金）になった日。案件の「補助金の入金日」があればそれ。
- * 無ければ、ポータルの今の状態が「交付済」のときの状態の更新日
+ * 交付済（補助金の入金）になった日。ポータルで交付済になった日を優先し、
+ * 無ければ案件の「補助金の入金日」、それも無ければ今の状態が「交付済」のときの状態の更新日
  */
-function grantPaidOn(r: DashboardRow): string | null {
-  return jstDay(r.subsidy_paid_at) ?? (/交付済/.test(r.portal_status ?? '') ? r.portal_status_updated_on : null);
+function grantPaidOn(r: DashboardRow, grantedByNo: Map<string, string>): string | null {
+  return (
+    (r.portal_application_no ? grantedByNo.get(r.portal_application_no) : undefined) ??
+    jstDay(r.subsidy_paid_at) ??
+    (/交付済/.test(r.portal_status ?? '') ? r.portal_status_updated_on : null)
+  );
+}
+
+/** 入金のようす（交付申請番号ごとの記録。ベンダー → Assemble は「売上・請求」の入金日でも済みにする） */
+function paymentsOf(r: DashboardRow, payByNo: Map<string, CasePaymentRow>): CasePayments {
+  const no = r.portal_application_no ?? null;
+  const p = toCasePayments(no, no ? payByNo.get(no) : null, r.agent_company ?? null);
+  if (!p.vendor_to_assemble) p.vendor_to_assemble = billingOf(r)?.paid_on ?? null;
+  return p;
 }
 
 /** 作ってある請求書の番号（種類ごとに新しいもの・無効にしたものは除く） */
@@ -155,7 +168,7 @@ export default async function DashboardPage({
   const sort = (SORT_OPTIONS as readonly string[]).includes(sp.sort ?? '') ? sp.sort! : 'updated';
 
   const supabase = createServiceRoleClient();
-  const [{ data }, { data: vendorRows }, { data: stageRows }, { data: defRows }, rules] = await Promise.all([
+  const [{ data }, { data: vendorRows }, { data: stageRows }, { data: defRows }, rules, { data: payRows }, { data: grantedRows }] = await Promise.all([
     supabase
       .from('applications')
       .select(
@@ -166,7 +179,15 @@ export default async function DashboardPage({
     supabase.from('stages').select('id, name, color, sort_order, milestone, portal_keywords').order('sort_order'),
     supabase.from('check_item_defs').select('id, name, active').order('sort_order'),
     getDocRules(),
+    supabase.from('case_payments').select(CASE_PAYMENT_COLUMNS),
+    supabase.from('portal_cases').select('application_no, granted_on').not('granted_on', 'is', null),
   ]);
+  const payByNo = new Map(((payRows ?? []) as CasePaymentRow[]).map((p) => [p.application_no, p]));
+  const grantedByNo = new Map<string, string>();
+  for (const g of (grantedRows ?? []) as Array<{ application_no: string; granted_on: string }>) {
+    const cur = grantedByNo.get(g.application_no);
+    if (!cur || g.granted_on < cur) grantedByNo.set(g.application_no, g.granted_on);
+  }
 
   const rows = (data ?? []) as unknown as DashboardRow[];
   const vendors = (vendorRows ?? []) as Pick<VendorContact, 'id' | 'name' | 'active'>[];
@@ -204,15 +225,8 @@ export default async function DashboardPage({
       _nextDue: nextDue(r),
       _openChecks: openChecks,
       _next: nextFor(r, stages),
-      _payments: {
-        client_to_vendor: r.client_paid_vendor_on ?? null,
-        vendor_to_assemble: billingOf(r)?.paid_on ?? null,
-        assemble_to_agent: r.assemble_paid_agent_on ?? null,
-        assemble_to_maker: r.assemble_paid_maker_on ?? null,
-        scheduleId: billingOf(r)?.id ?? null,
-        agentCompany: r.agent_company ?? null,
-      },
-      _grantPaidOn: grantPaidOn(r),
+      _payments: paymentsOf(r, payByNo),
+      _grantPaidOn: grantPaidOn(r, grantedByNo),
       _invoices: invoiceNos(r),
     };
   });

@@ -626,21 +626,25 @@ export default async function GuidePage() {
           <li>ポータルより先に採択や交付決定が分かったときは、案件の詳細の「節目の日付」に日付を入れて保存してください。</li>
         </ul>
         <div className="rounded-md border border-rule p-3 space-y-2 text-sm">
-          <div className="font-semibold text-ink">案件一覧で、入金と請求書をまとめて見る</div>
+          <div className="font-semibold text-ink">入金と請求書を一覧でまとめて見る</div>
           <p>
-            <L href="/admin/dashboard">案件一覧</L> の「入金」の欄に、お金の流れが 4 つ並びます。押すと入金日を入れられます（直す・「まだ」に戻すこともできます）。
+            <L href="/admin/portal">ポータル案件</L>（紐付いていない案件も全部）と <L href="/admin/dashboard">案件一覧</L> の「入金」の欄に、お金の流れが 4 つ並びます。押すと入金日を入れられます（直す・「まだ」に戻すこともできます）。入金日は<strong>交付申請番号ごと</strong>に記録するので、どちらの画面で入れても同じです（交付申請番号がまだ無い案件は「－」）。
           </p>
           <ul className="list-disc pl-5 space-y-0.5 text-xs">
             <li>客→ベ: お客様 → ベンダー</li>
-            <li>ベ→A: ベンダー → Assemble（フィー）。売上・請求の入金日と同じものです。請求予定ができるまでは「－」です</li>
+            <li>ベ→A: ベンダー → Assemble（フィー）。紐付いた案件では、売上・請求の入金日にも入ります</li>
             <li>A→申: Assemble → 申請会社（申請を手伝う会社）。相手は案件の詳細の「申請会社」に入れます</li>
             <li>A→メ: Assemble → メーカー</li>
           </ul>
           <p>
-            左のチェックで案件を選ぶと、上に「請求書を作る」のボタンが出ます。<strong>フィーの請求書（Assemble → ベンダー）</strong>と<strong>お客様への請求書（ベンダー → お客様）</strong>を、選んだ件数ぶん 1 枚ずつ、今日の日付でまとめて作れます。中身は 1 件ずつ作るときと同じです。すでに作ってある案件は作り直しません。作れなかった案件は、理由（例: ポータルのツールと金額がまだ読めていない）が出ます。
+            左のチェックで案件を選ぶと、上に「請求書を作る」のボタンが出ます。<strong>フィーの請求書（Assemble → ベンダー）</strong>と<strong>お客様への請求書（ベンダー → お客様）</strong>を、選んだ件数ぶん 1 枚ずつ、今日の日付でまとめて作れます。すでに作ってある案件は作り直しません。作れなかった案件は、理由（例: ポータルのツールと金額がまだ読めていない）が出ます。できた請求書は「入金・請求書」の欄から開けます。
           </p>
+          <ul className="list-disc pl-5 space-y-0.5 text-xs">
+            <li>フィーの金額: 請求予定があればその金額。無ければ、ポータルの「補助金申請額合計」×ツールの率（設定の「ツール」）。宛先は取得元のベンダー</li>
+            <li>お客様への請求書: 発行元は取得元のベンダー。品目と金額はポータルの IT ツールごとの小計（＋消費税 10%）</li>
+          </ul>
           <p>
-            「ポータル」の欄の下には、<strong>交付済になった日</strong>が緑で出ます（案件の「補助金の入金日」。無ければ、ポータルが交付済になった日）。見出しの「交付済」で並べ替えられます。
+            <strong>交付済になった日</strong>も出ます（ポータル案件は「交付済の日」の欄、案件一覧は「ポータル」の欄の下に緑で）。同期で初めて交付済を見たときの、ポータルの状態の更新日です。このあと効果報告などに状態が変わっても残ります。見出しで並べ替えられます。
           </p>
         </div>
         <More title="くわしく: 節目ごとに自動で起きること">
@@ -679,7 +683,7 @@ export default async function GuidePage() {
             { time: '随時', what: '書類提出の通知が来たら、担当者確認が必要な書類と照合結果を見る', href: '/admin/dashboard?status=submitted', link: '送信済みの案件' },
             { time: '週1回', what: '「未紐付け」のグループと「送れなかった通知」がないか確認', href: '/admin/line', link: 'LINE' },
             { time: '請求のたび', what: 'フィーの請求書を作って送り、入金されたら入金日を入れる', href: '/admin/billing', link: '売上・請求' },
-            { time: '入金のたび', what: '案件一覧の「入金」の欄で、4 つのお金の流れ（客→ベ・ベ→A・A→申・A→メ）の入金日を入れる。請求書は案件を選んでまとめて作れる', href: '/admin/dashboard', link: '案件一覧' },
+            { time: '入金のたび', what: 'ポータル案件の「入金」の欄で、4 つのお金の流れ（客→ベ・ベ→A・A→申・A→メ）の入金日を入れる。請求書は案件を選んでまとめて作れる', href: '/admin/portal', link: 'ポータル案件' },
           ].map((x) => (
             <div key={x.what} className="flex gap-3 rounded-md border border-rule p-3">
               <span className="shrink-0 rounded bg-ink text-white text-[11px] font-semibold px-2 py-0.5 h-fit">{x.time}</span>

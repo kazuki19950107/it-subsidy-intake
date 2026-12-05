@@ -9,11 +9,11 @@ function today(): string {
 }
 
 /** 1 つの入金（押すと日付を入れる・直す・消す小さな枠が開く） */
-function PaymentChip({ applicationId, k, payments }: { applicationId: string; k: PaymentKey; payments: CasePayments }) {
+function PaymentChip({ k, payments }: { k: PaymentKey; payments: CasePayments }) {
   const router = useRouter();
   const def = PAYMENTS[k];
   const value = payments[k];
-  const noSchedule = k === 'vendor_to_assemble' && !payments.scheduleId;
+  const no = payments.applicationNo;
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(value ?? today());
   const [busy, setBusy] = useState(false);
@@ -30,10 +30,11 @@ function PaymentChip({ applicationId, k, payments }: { applicationId: string; k:
   }, [open]);
 
   const save = async (d: string | null) => {
+    if (!no) return;
     setBusy(true);
     setErr(null);
     try {
-      const res = await fetch(`/api/admin/applications/${applicationId}/payments`, {
+      const res = await fetch(`/api/admin/payments/${encodeURIComponent(no)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: k, date: d }),
@@ -50,8 +51,8 @@ function PaymentChip({ applicationId, k, payments }: { applicationId: string; k:
   };
 
   const who = k === 'assemble_to_agent' && payments.agentCompany ? `${def.label}（${payments.agentCompany}）` : def.label;
-  const title = noSchedule
-    ? `${who}: 請求予定がまだありません`
+  const title = !no
+    ? `${who}: 交付申請番号がまだ無いので入れられません`
     : value
       ? `${who}: ${value.replace(/-/g, '/')} に入金済み`
       : `${who}: まだ`;
@@ -60,7 +61,7 @@ function PaymentChip({ applicationId, k, payments }: { applicationId: string; k:
     <div className="relative" ref={box}>
       <button
         type="button"
-        disabled={noSchedule}
+        disabled={!no}
         title={title}
         onClick={() => {
           setDate(value ?? today());
@@ -70,13 +71,13 @@ function PaymentChip({ applicationId, k, payments }: { applicationId: string; k:
         className={`w-full text-left rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap border ${
           value
             ? 'bg-teal-light border-teal/40 text-ink'
-            : noSchedule
+            : !no
               ? 'border-transparent text-mute/60 cursor-not-allowed'
               : 'border-rule text-mute hover:border-teal'
         }`}
       >
         <span className="inline-block w-9">{def.short}</span>
-        {value ? <span className="tabular-nums">✓ {value.slice(5).replace('-', '/')}</span> : noSchedule ? '－' : 'まだ'}
+        {value ? <span className="tabular-nums">✓ {value.slice(5).replace('-', '/')}</span> : !no ? '－' : 'まだ'}
       </button>
       {open && (
         <div className="absolute z-20 right-0 mt-1 w-56 rounded-md border border-rule bg-white p-2 shadow-lg space-y-2">
@@ -116,11 +117,11 @@ function PaymentChip({ applicationId, k, payments }: { applicationId: string; k:
 }
 
 /** 一覧の「入金」の欄（4 つのお金の流れ） */
-export function PaymentCell({ applicationId, payments }: { applicationId: string; payments: CasePayments }) {
+export function PaymentCell({ payments }: { payments: CasePayments }) {
   return (
     <div className="grid grid-cols-2 gap-0.5 min-w-[170px]">
       {PAYMENT_KEYS.map((k) => (
-        <PaymentChip key={k} applicationId={applicationId} k={k} payments={payments} />
+        <PaymentChip key={k} k={k} payments={payments} />
       ))}
     </div>
   );

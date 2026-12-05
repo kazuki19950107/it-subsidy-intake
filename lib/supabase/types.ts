@@ -76,10 +76,6 @@ export interface Application {
   referrer: string | null;
   /** 申請を手伝う会社（Assemble が支払う相手） */
   agent_company: string | null;
-  /** 入金日: お客様 → ベンダー / Assemble → 申請会社 / Assemble → メーカー（ベンダー → Assemble は billing_schedules.paid_on） */
-  client_paid_vendor_on: string | null;
-  assemble_paid_agent_on: string | null;
-  assemble_paid_maker_on: string | null;
   stage_id: string | null;
   subsidy_amount: number | null;
   fee_estimated: number | null;
@@ -302,6 +298,8 @@ export interface PortalCase {
   application_type: string | null;
   status: string | null;
   status_updated_on: string | null;
+  /** 交付済になった日（同期で初めて交付済を見たときの状態の更新日） */
+  granted_on?: string | null;
   handler_name: string | null;
   raw: Record<string, unknown> | null;
   first_seen_at: string;

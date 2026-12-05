@@ -1,9 +1,11 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useSavedState } from '@/lib/hooks/useSavedState';
 import Link from 'next/link';
-import { Search, X, AlertTriangle, KeyRound, ChevronDown } from 'lucide-react';
+import { Search, X, AlertTriangle, KeyRound, ChevronDown, FileText } from 'lucide-react';
+import { PaymentCell, paidCount } from '@/components/admin/PaymentCell';
+import { BulkInvoiceBar } from '@/components/admin/BulkInvoiceBar';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -39,6 +41,8 @@ const COLUMNS: SortColumns<PortalCaseWithVendor> = {
   year: (c) => `${c.fiscal_year ?? ''} ${c.round ?? ''}`.trim() || null,
   status: (c) => c.status,
   updated: (c) => c.status_updated_on,
+  granted: (c) => c.granted_on,
+  paid: (c) => paidCount(c.payments),
   handler: (c) => c.handler_name,
   linked: (c) => c.application?.company_name || c.application?.applicant_name || null,
 };
@@ -145,7 +149,18 @@ export function PortalCasesClient({
         .some((f) => String(f).toLowerCase().includes(needle));
     });
   }, [cases, q, linkedOnly, fYears, fRounds, fStatuses, fTools, fVendors]);
-  const { sorted, sort, toggle } = useTableSort('portal', filtered, COLUMNS, { firstDir: { updated: 'desc', year: 'desc' } });
+  const { sorted, sort, toggle } = useTableSort('portal', filtered, COLUMNS, { firstDir: { updated: 'desc', year: 'desc', granted: 'desc' } });
+  // 請求書をまとめて作るために選んだ案件（交付申請番号）。絞り込みで見えないものは対象にしない
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const selected = sorted.filter((c) => picked.has(c.application_no)).map((c) => ({ id: c.application_no, name: c.applicant_name ?? c.application_no }));
+  const allPicked = sorted.length > 0 && sorted.every((c) => picked.has(c.application_no));
+  const togglePick = (no: string) =>
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(no)) next.delete(no);
+      else next.add(no);
+      return next;
+    });
   const [vendorsOpen, setVendorsOpen] = useSavedState('portal.vendorsOpen', false);
   // 失敗した・同期中・まだ同期していない会社は、たたんでいても出す（押す必要があるため）
   const needsAttention = vendors.filter((v) => !v.lastRun || v.lastRun.status !== 'success');
@@ -291,15 +306,33 @@ export function PortalCasesClient({
         ) : (
           <>
             <div className="hidden md:block">
+              <div className="p-3 pb-0 empty:hidden">
+                <BulkInvoiceBar
+                  selected={selected}
+                  onClear={() => setPicked(new Set())}
+                  endpointFor={(no) => `/api/admin/portal-invoices/${encodeURIComponent(no)}`}
+                />
+              </div>
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead className="w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="表示している案件を全部選ぶ"
+                        title="表示している案件を全部選ぶ（請求書をまとめて作るとき）"
+                        checked={allPicked}
+                        onChange={() => setPicked(allPicked ? new Set() : new Set(sorted.map((c) => c.application_no)))}
+                      />
+                    </TableHead>
                     <TableHead>{head('no', '交付申請番号')}</TableHead>
                     <TableHead>{head('name', '申請者名')}</TableHead>
                     <TableHead>{head('pref', '都道府県')}</TableHead>
                     <TableHead>{head('year', '年度 / 募集回')}</TableHead>
                     <TableHead>{head('status', 'ステータス')}</TableHead>
                     <TableHead>{head('updated', '更新日')}</TableHead>
+                    <TableHead>{head('granted', '交付済の日')}</TableHead>
+                    <TableHead>{head('paid', '入金・請求書')}</TableHead>
                     <TableHead>{head('handler', '担当事業者')}</TableHead>
                     <TableHead>{head('linked', '当システムの申請')}</TableHead>
                   </TableRow>
@@ -307,6 +340,14 @@ export function PortalCasesClient({
                 <TableBody>
                   {sorted.map((c) => (
                     <TableRow key={c.id}>
+                      <TableCell>
+                        <input
+                          type="checkbox"
+                          aria-label={`${c.applicant_name ?? c.application_no}を選ぶ`}
+                          checked={picked.has(c.application_no)}
+                          onChange={() => togglePick(c.application_no)}
+                        />
+                      </TableCell>
                       <TableCell className="font-mono text-xs">{c.application_no}</TableCell>
                       <TableCell>
                         <div className="font-medium">{c.applicant_name ?? '-'}</div>
@@ -327,6 +368,13 @@ export function PortalCasesClient({
                       </TableCell>
                       <TableCell className="text-xs text-mute">
                         {c.status_updated_on ? formatJpDate(c.status_updated_on) : '-'}
+                      </TableCell>
+                      <TableCell className="text-xs whitespace-nowrap">
+                        {c.granted_on ? <span className="text-ok">{formatJpDate(c.granted_on)}</span> : <span className="text-mute">-</span>}
+                      </TableCell>
+                      <TableCell>
+                        <PaymentCell payments={c.payments} />
+                        <InvoiceLinks invoices={c.invoices} />
                       </TableCell>
                       <TableCell className="text-sm">
                         <div>{c.handler_name ?? '-'}</div>
@@ -368,6 +416,7 @@ export function PortalCasesClient({
                     {[c.fiscal_year, c.prefecture, c.round, c.handler_name].filter(Boolean).join('・')}
                     {c.status_updated_on && ` ・ ${formatJpDate(c.status_updated_on)}`}
                   </div>
+                  {c.granted_on && <div className="text-xs text-ok">交付済 {formatJpDate(c.granted_on)}</div>}
                   {c.tool_names.length > 0 && (
                     <div className="text-xs text-mute">ツール: {c.tool_names.join('・')}</div>
                   )}
@@ -387,6 +436,32 @@ export function PortalCasesClient({
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/** 作ってある請求書へのリンク（PDF） */
+function InvoiceLinks({ invoices }: { invoices: PortalCaseWithVendor['invoices'] }) {
+  const list = [
+    invoices.vendor ? { ...invoices.vendor, label: 'お客様あて' } : null,
+    invoices.fee ? { ...invoices.fee, label: 'フィー' } : null,
+  ].filter((x): x is { id: string; invoice_no: string; label: string } => !!x);
+  if (list.length === 0) return null;
+  return (
+    <div className="mt-0.5 flex flex-col gap-0.5">
+      {list.map((i) => (
+        <a
+          key={i.id}
+          href={`/api/admin/invoices/${i.id}/pdf`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-[10px] text-teal hover:underline whitespace-nowrap"
+          title={i.invoice_no}
+        >
+          <FileText className="w-3 h-3" />
+          請求書（{i.label}）
+        </a>
+      ))}
     </div>
   );
 }

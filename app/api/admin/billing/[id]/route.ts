@@ -48,5 +48,15 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   await addHistory(appId, '請求書発行日', before.invoice_issued_on, after.invoice_issued_on, actor);
   await addHistory(appId, '入金日', before.paid_on, after.paid_on, actor);
   await syncBillingChecks(appId, before, after, actor);
+  // 一覧の「入金」の欄（ベンダー → Assemble）にも同じ日付を入れる
+  if ((before.paid_on ?? null) !== (after.paid_on ?? null)) {
+    const { data: app } = await supabase.from('applications').select('portal_application_no').eq('id', appId).maybeSingle();
+    const no = app?.portal_application_no as string | null | undefined;
+    if (no) {
+      await supabase
+        .from('case_payments')
+        .upsert({ application_no: no, vendor_paid_assemble_on: after.paid_on, updated_at: new Date().toISOString() }, { onConflict: 'application_no' });
+    }
+  }
   return NextResponse.json({ schedule: after });
 }

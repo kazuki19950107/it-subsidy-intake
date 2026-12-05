@@ -304,7 +304,7 @@ export function ApplicationList({
                     )}
                   </TableCell>
                   <TableCell data-no-row-click className="cursor-default">
-                    {a._payments ? <PaymentCell applicationId={a.id} payments={a._payments} /> : null}
+                    {a._payments ? <PaymentCell payments={a._payments} /> : null}
                     {a._invoices && (a._invoices.fee || a._invoices.vendor) && (
                       <div className="text-[10px] text-mute mt-0.5 whitespace-nowrap">
                         請求書: {[a._invoices.vendor ? 'お客様あて✓' : null, a._invoices.fee ? 'フィー✓' : null].filter(Boolean).join('・')}

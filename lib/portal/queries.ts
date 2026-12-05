@@ -4,6 +4,7 @@ import type { Application, PortalCase, Tool } from '@/lib/supabase/types';
 import { namesLikelyMatch } from './match';
 import { matchToolMaster, type PortalTool } from './detail';
 import { mergeToolNameVariants } from './toolNames';
+import { CASE_PAYMENT_COLUMNS, toCasePayments, type CasePaymentRow, type CasePayments } from '@/lib/cases/payments';
 
 export type PortalCaseWithVendor = PortalCase & {
   vendor_name: string;
@@ -19,11 +20,17 @@ export type PortalCaseWithVendor = PortalCase & {
   tool_names: string[];
   /** 交付申請番号が一致する当システムの申請 */
   application: Pick<Application, 'id' | 'company_name' | 'applicant_name' | 'status'> | null;
+  /** 交付済になった日（取得元が複数あれば早いほう） */
+  granted_on: string | null;
+  /** 入金のようす（交付申請番号ごとの記録） */
+  payments: CasePayments;
+  /** 作ってある請求書（無効にしたものは除く・種類ごとに新しいもの） */
+  invoices: { fee: { id: string; invoice_no: string } | null; vendor: { id: string; invoice_no: string } | null };
 };
 
 // 一覧では raw（詳細の本文などで大きい）を読まず、必要な年度だけ取り出す
 const LIST_COLUMNS =
-  'id, vendor_contact_id, application_no, applicant_name, prefecture, round, application_type, status, status_updated_on, handler_name, first_seen_at, last_seen_at, fy:raw->>fiscal_year, ptools:raw->detail->tools';
+  'id, vendor_contact_id, application_no, applicant_name, prefecture, round, application_type, status, status_updated_on, granted_on, handler_name, first_seen_at, last_seen_at, fy:raw->>fiscal_year, ptools:raw->detail->tools';
 
 type ListRow = Omit<PortalCase, 'raw'> & { fy: string | null; ptools?: unknown };
 
@@ -54,10 +61,21 @@ function toolNamesOf(row: ListRow, appToolId: string | null | undefined, masters
   return Array.from(names);
 }
 
+/** 交付申請番号（または紐付いた案件）の請求書のうち、その種類でいちばん新しいもの（rows は新しい順） */
+function pickInvoice(
+  rows: Array<{ id: string; kind: string; invoice_no: string; application_id: string | null; portal_application_no: string | null }>,
+  kind: string,
+  no: string,
+  appId: string | null,
+): { id: string; invoice_no: string } | null {
+  const hit = rows.find((r) => r.kind === kind && (r.portal_application_no === no || (appId != null && r.application_id === appId)));
+  return hit ? { id: hit.id, invoice_no: hit.invoice_no } : null;
+}
+
 /** ポータル案件の全件（ベンダー名と紐づく申請つき） */
 export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
   const supabase = createServiceRoleClient();
-  const [{ data: cases }, { data: vendors }, { data: apps }, { data: toolRows }] = await Promise.all([
+  const [{ data: cases }, { data: vendors }, { data: apps }, { data: toolRows }, { data: payRows }, { data: invoiceRows }] = await Promise.all([
     supabase
       .from('portal_cases')
       .select(LIST_COLUMNS)
@@ -66,14 +84,23 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
     supabase.from('vendor_contacts').select('id, name'),
     supabase
       .from('applications')
-      .select('id, company_name, applicant_name, status, portal_application_no, tool_id')
+      .select('id, company_name, applicant_name, status, portal_application_no, tool_id, agent_company')
       .not('portal_application_no', 'is', null),
     supabase.from('tools').select('*').order('sort_order', { ascending: true }),
+    supabase.from('case_payments').select(CASE_PAYMENT_COLUMNS),
+    supabase
+      .from('invoices')
+      .select('id, kind, invoice_no, application_id, portal_application_no, created_at')
+      .is('voided_at', null)
+      .order('created_at', { ascending: false }),
   ]);
+  const payByNo = new Map(((payRows ?? []) as CasePaymentRow[]).map((p) => [p.application_no, p]));
+  type InvRow = { id: string; kind: string; invoice_no: string; application_id: string | null; portal_application_no: string | null };
+  const invRows = (invoiceRows ?? []) as InvRow[];
   const masters = (toolRows ?? []) as Tool[];
   const vendorName = new Map((vendors ?? []).map((v) => [v.id as string, v.name as string]));
   const appByNo = new Map(
-    ((apps ?? []) as Array<Pick<Application, 'id' | 'company_name' | 'applicant_name' | 'status' | 'portal_application_no' | 'tool_id'>>).map(
+    ((apps ?? []) as Array<Pick<Application, 'id' | 'company_name' | 'applicant_name' | 'status' | 'portal_application_no' | 'tool_id' | 'agent_company'>>).map(
       (a) => [a.portal_application_no as string, a],
     ),
   );
@@ -87,6 +114,7 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
     const toolNames = toolNamesOf(row, a?.tool_id, masters);
     if (existing) {
       for (const n of toolNames) if (!existing.tool_names.includes(n)) existing.tool_names.push(n);
+      if (c.granted_on && (!existing.granted_on || c.granted_on < existing.granted_on)) existing.granted_on = c.granted_on;
       if (!existing.source_vendor_ids.includes(c.vendor_contact_id)) {
         existing.source_vendor_ids.push(c.vendor_contact_id);
         existing.source_vendor_names.push(vName);
@@ -99,6 +127,9 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
           source_vendor_names: existing.source_vendor_names,
           tool_names: existing.tool_names,
           application: existing.application,
+          granted_on: existing.granted_on,
+          payments: existing.payments,
+          invoices: existing.invoices,
         });
       }
       continue;
@@ -113,6 +144,12 @@ export async function listPortalCases(): Promise<PortalCaseWithVendor[]> {
       application: a
         ? { id: a.id, company_name: a.company_name, applicant_name: a.applicant_name, status: a.status }
         : null,
+      granted_on: c.granted_on ?? null,
+      payments: toCasePayments(c.application_no, payByNo.get(c.application_no), a?.agent_company ?? null),
+      invoices: {
+        fee: pickInvoice(invRows, 'fee', c.application_no, a?.id ?? null),
+        vendor: pickInvoice(invRows, 'vendor_to_client', c.application_no, a?.id ?? null),
+      },
     });
   }
   const list = Array.from(byNo.values());

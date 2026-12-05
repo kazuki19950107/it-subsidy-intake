@@ -17,6 +17,7 @@ import { roundFromPortal } from './match';
 import type { PortalDetail } from './detail';
 import type { RunChanges } from './report';
 import { applyPortalDetailToCase, detailFailedFromRaw, detailFromRaw, detailRetryWaitMs } from './applyDetail';
+import { grantedOn } from './granted';
 import { ensureVendorContract } from '@/lib/vendorDocs/service';
 
 export type CaseStatusChange = {
@@ -168,10 +169,13 @@ export async function syncVendorPortal(
     // 前回の取得結果（このベンダー分）。状態の差分と、詳細（ツール・金額）を読み直すかの判断に使う
     const { data: prevRows } = await supabase
       .from('portal_cases')
-      .select('application_no, status, raw')
+      .select('application_no, status, raw, granted_on')
       .eq('vendor_contact_id', vendorId);
     const prevByNo = new Map(
-      ((prevRows ?? []) as Array<{ application_no: string; status: string | null; raw: unknown }>).map((r) => [r.application_no, r]),
+      ((prevRows ?? []) as Array<{ application_no: string; status: string | null; raw: unknown; granted_on: string | null }>).map((r) => [
+        r.application_no,
+        r,
+      ]),
     );
     const previous = new Map<string, string | null>(Array.from(prevByNo.values()).map((r) => [r.application_no, r.status]));
 
@@ -232,6 +236,8 @@ export async function syncVendorPortal(
         status: r.status,
         status_updated_on: r.status_updated_on,
         handler_name: r.handler_name,
+        // 交付済になった日。初めて交付済を見たときの状態の更新日を残し、そのあと状態が変わっても消さない
+        granted_on: grantedOn(prevByNo.get(r.application_no)?.granted_on ?? null, r.status, r.status_updated_on, now),
         // 詳細は読み直したときだけ更新し、それ以外は前回の内容を残す
         raw: {
           cells: r.raw,

@@ -18,9 +18,12 @@ type Result = { id: string; name: string; ok: boolean; text: string };
 export function BulkInvoiceBar({
   selected,
   onClear,
+  endpointFor = (id) => `/api/admin/applications/${id}/invoice`,
 }: {
   selected: Array<{ id: string; name: string }>;
   onClear: () => void;
+  /** 1 件分の請求書を作る API（案件一覧は案件 ID、ポータル案件は交付申請番号） */
+  endpointFor?: (id: string) => string;
 }) {
   const router = useRouter();
   const [running, setRunning] = useState<{ kind: Kind; done: number } | null>(null);
@@ -38,7 +41,7 @@ export function BulkInvoiceBar({
     setRunning({ kind, done: 0 });
     for (const c of selected) {
       try {
-        const res = await fetch(`/api/admin/applications/${c.id}/invoice`, {
+        const res = await fetch(endpointFor(c.id), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ kind }),
@@ -99,7 +102,7 @@ export function BulkInvoiceBar({
             ))}
           </ul>
           <p className="text-[11px] text-mute">
-            できた請求書は、案件の詳細（お客様への請求書）と「売上・請求」（フィーの請求書）から開けます。中身を直すときは、そこで「作り直す」を押してください。
+            できた請求書は、一覧の「請求書」から開けます。紐付いた案件は、案件の詳細（お客様への請求書）と「売上・請求」（フィーの請求書）からも開けて、そこで中身を直して「作り直す」こともできます。
           </p>
         </div>
       )}

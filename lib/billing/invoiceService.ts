@@ -22,8 +22,9 @@ const BUCKET = 'documents';
 
 export type InvoiceRecord = InvoiceDoc & {
   id: string;
-  billing_schedule_id: string;
-  application_id: string;
+  billing_schedule_id: string | null;
+  application_id: string | null;
+  portal_application_no: string | null;
   pdf_path: string | null;
   voided_at: string | null;
   created_at: string;
@@ -149,18 +150,22 @@ export async function previewPdf(issuer: Issuer, transactionOn: string, input: I
 export async function issueInvoice(opts: {
   kind: 'fee' | 'vendor_to_client';
   issuer: Issuer;
-  applicationId: string;
+  /** 案件。紐付いていないポータル案件は null にして portalNo を入れる */
+  applicationId: string | null;
+  portalNo?: string | null;
   scheduleId: string | null;
   transactionOn: string;
   input: InvoiceInput;
 }): Promise<InvoiceRecord> {
   const supabase = createServiceRoleClient();
+  if (!opts.applicationId && !opts.portalNo) throw new InvoiceError('案件か交付申請番号が必要です');
   let lastError: string | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     const no = await nextInvoiceNo(opts.issuer, opts.input.issued_on);
     const doc = buildInvoiceDoc(opts.issuer, opts.transactionOn, opts.input, no);
     const pdf = await renderPdf(invoicePdfHtml(doc));
-    const path = `invoices/${opts.applicationId}/${opts.issuer.vendorId ?? 'self'}-${no}.pdf`;
+    const folder = opts.applicationId ?? `portal-${opts.portalNo}`;
+    const path = `invoices/${folder}/${opts.issuer.vendorId ?? 'self'}-${no}.pdf`;
     const { error: upErr } = await supabase.storage.from(BUCKET).upload(path, pdf, { contentType: 'application/pdf', upsert: true });
     if (upErr) throw new Error(`PDF の保存に失敗しました: ${upErr.message}`);
 
@@ -171,6 +176,7 @@ export async function issueInvoice(opts: {
         issuer_vendor_id: opts.issuer.vendorId,
         billing_schedule_id: opts.scheduleId,
         application_id: opts.applicationId,
+        portal_application_no: opts.portalNo ?? null,
         invoice_no: doc.invoice_no,
         issued_on: doc.issued_on,
         due_on: doc.due_on,
@@ -198,14 +204,16 @@ export async function issueInvoice(opts: {
       throw new Error(error.message);
     }
     const invoice = data as InvoiceRecord;
-    // 前の請求書は無効にする（同じ案件・同じ種類）
-    await supabase
+    // 前の請求書は無効にする（同じ案件・同じ種類。紐付いていなければ同じ交付申請番号）
+    const voidQuery = supabase
       .from('invoices')
       .update({ voided_at: new Date().toISOString() })
-      .eq('application_id', opts.applicationId)
       .eq('kind', opts.kind)
       .is('voided_at', null)
       .neq('id', invoice.id);
+    await (opts.applicationId
+      ? voidQuery.eq('application_id', opts.applicationId)
+      : voidQuery.eq('portal_application_no', opts.portalNo as string));
     return invoice;
   }
   throw new Error(`請求書番号を決められませんでした: ${lastError}`);
